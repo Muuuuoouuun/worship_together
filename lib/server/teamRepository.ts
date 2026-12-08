@@ -140,6 +140,75 @@ export class TeamRepository {
             return created;
         })();
     }
+    /** 콘티가 확정되면 해당 콘티 · 연결된 예배의 열린 진행 확인 요청(reminder)을 자동으로 완료 처리하고 예정 시간을 지웁니다. */
+    resolveContiRequests(teamId: string, setlistId: string, eventIds: string[]): boolean {
+        return this.db.transaction(() => {
+            const state = this.readPlanning(teamId);
+            const eventSet = new Set(eventIds);
+            const now = new Date().toISOString();
+            let changed = false;
+            for (const req of state.requests) {
+                if (req.kind !== 'reminder' || req.status === 'resolved') continue;
+                const matchesSetlist = Boolean(setlistId && req.setlistId === setlistId);
+                const matchesEvent = Boolean(req.eventId && eventSet.has(req.eventId));
+                if (matchesSetlist || matchesEvent) {
+                    req.status = 'resolved';
+                    req.updatedAt = now;
+                    changed = true;
+                }
+            }
+            for (const ev of state.events) {
+                if (eventSet.has(ev.id) && ev.contiEta) {
+                    ev.contiEta = null;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                this.db.prepare('INSERT INTO online_planning(team_id, state_json) VALUES (?, ?) ON CONFLICT(team_id) DO UPDATE SET state_json = excluded.state_json').run(teamId, JSON.stringify(state));
+            }
+            return changed;
+        })();
+    }
+    /** 예약 콘티 마감 알림을 중복 발송 방지 기록(deadlineDispatchLog)과 함께 원자적으로 저장합니다. */
+    recordDeadlineNotices(
+        teamId: string,
+        items: Array<{ dispatchKey: string; title: string; body: string; urgent: boolean; target: PlanningNotification['target']; entityId: string; recipientIds: string[] }>,
+        nowIso = new Date().toISOString(),
+    ): PlanningNotification[] {
+        if (!items.length) return [];
+        return this.db.transaction(() => {
+            const state = this.readPlanning(teamId);
+            state.deadlineDispatchLog = state.deadlineDispatchLog ?? {};
+            const created: PlanningNotification[] = [];
+            for (const item of items) {
+                if (state.deadlineDispatchLog[item.dispatchKey]) continue;
+                state.deadlineDispatchLog[item.dispatchKey] = nowIso;
+                created.push({
+                    id: randomUUID(),
+                    title: item.title,
+                    body: item.body,
+                    urgent: item.urgent,
+                    target: item.target,
+                    entityId: item.entityId,
+                    recipientIds: [...new Set(item.recipientIds)],
+                    readBy: [],
+                    createdAt: nowIso,
+                });
+            }
+            if (!created.length) return [];
+            const entries = Object.entries(state.deadlineDispatchLog);
+            if (entries.length > 500) {
+                state.deadlineDispatchLog = Object.fromEntries(entries.sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500));
+            }
+            state.notifications = [...created, ...state.notifications].slice(0, 500);
+            this.db.prepare('INSERT INTO online_planning(team_id, state_json) VALUES (?, ?) ON CONFLICT(team_id) DO UPDATE SET state_json = excluded.state_json').run(teamId, JSON.stringify(state));
+            return created;
+        })();
+    }
+    /** 서버 예약 작업(마감 알림 검사 등)에서 모든 온라인 팀 ID를 읽습니다. */
+    listAllTeamIds(): string[] {
+        return (this.db.prepare('SELECT id FROM online_teams').all() as { id: string }[]).map((row) => row.id);
+    }
     private identity(user: TeamIdentity) {
         if (!user.id || user.id.length > 200 || !user.name.trim()) throw new Error('로그인이 필요합니다.');
     }

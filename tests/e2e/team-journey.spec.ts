@@ -38,6 +38,12 @@ test('new leader and first-time teammate: invite, shared setlist, permission bou
         await expect(page.getByRole('combobox', { name: `${member} 담당 역할` })).toBeVisible();
         await page.getByRole('combobox', { name: `${member} 담당 역할` }).selectOption('vocal');
         await expect(page.getByRole('combobox', { name: `${member} 담당 역할` })).toBeEnabled();
+        const deadlineSettings = page.getByRole('region', { name: '콘티 마감 알림' });
+        await expect(deadlineSettings).toBeVisible();
+        await expect(deadlineSettings.getByRole('radio', { name: '화', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await deadlineSettings.getByRole('radio', { name: '수', exact: true }).click();
+        await expect(deadlineSettings.getByRole('radio', { name: '수', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await deadlineSettings.getByRole('radio', { name: '화', exact: true }).click();
 
         const date = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
         await page.getByRole('link', { name: '일정·요청', exact: true }).filter({ visible: true }).click();
@@ -78,6 +84,24 @@ test('new leader and first-time teammate: invite, shared setlist, permission bou
 
         for (const actor of [teammate, page]) {
             await actor.getByRole('link', { name: '콘티·악보', exact: true }).filter({ visible: true }).click();
+        }
+        // 콘티 마감 카드: 팀원 익명 요청 -> 인도자에게 '팀원 1명' 마스킹 -> 인도자 예정 시간 답변
+        const memberDeadline = teammate.getByRole('region', { name: '콘티 마감 상태' });
+        const leaderDeadline = page.getByRole('region', { name: '콘티 마감 상태' });
+        await expect(memberDeadline).toBeVisible();
+        await expect(leaderDeadline).toBeVisible();
+        await memberDeadline.getByRole('button', { name: '콘티 요청하기' }).click();
+        await memberDeadline.getByLabel(/이름 숨기고 보내기/).check();
+        await memberDeadline.getByRole('button', { name: '요청 보내기' }).click();
+        await expect(memberDeadline.getByText(/이름 숨김으로 보냄/)).toBeVisible();
+        await expect(leaderDeadline.getByText('기다리는 팀원 1명')).toBeVisible();
+        await expect(leaderDeadline.getByText('팀원 1명', { exact: true })).toBeVisible();
+        await expect(leaderDeadline).not.toContainText(member);
+        await leaderDeadline.getByRole('button', { name: '내일 오전까지 올릴게요' }).click();
+        await expect(memberDeadline.getByText(/예정 시간을 알려줬어요/)).toBeVisible();
+        await expect(memberDeadline.getByText('내일 오전까지 올릴게요')).toBeVisible();
+
+        for (const actor of [teammate, page]) {
             await actor.getByRole('link', { name: '곡 보관함', exact: true }).click();
         }
         await page.getByText('새 곡 추가하기', { exact: true }).click();

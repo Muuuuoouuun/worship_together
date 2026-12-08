@@ -8,6 +8,37 @@ export type SetlistRequest = {
     body: string; authorId: string; leaderId: string; status: keyof typeof requestStatuses;
     createdAt: string; updatedAt: string;
     replies: { id: string; authorId: string; body: string; createdAt: string }[];
+    /** 특정 예배 일정과 연결된 콘티 요청(독촉)이면 그 일정 ID */
+    eventId?: string;
+    /** 이름 숨김 요청 여부 (서버는 authorId를 보관하되 다른 사람에게 내려줄 때 마스킹합니다) */
+    anonymous?: boolean;
+};
+export type ContiDeadlineSettings = {
+    enabled: boolean;
+    /** 마감 요일 (0=일, 1=월, 2=화, 3=수, 4=목, 5=금, 6=토). 기본 2(화요일) */
+    weekday: number;
+    /** 한국 시간 마감 시각 HH:mm. 기본 '23:59' */
+    time: string;
+    /** 밤 시간(23:00–07:00) 알림을 07:00에 묶어 보낼지 여부 */
+    quietHoursEnabled: boolean;
+    /** 마감 후 12시간 미등록 시 팀 관리자에게 알릴지 여부 */
+    escalateToAdmin: boolean;
+    /** 팀원의 이름 숨김 콘티 요청 허용 여부 */
+    allowAnonymous: boolean;
+};
+export const DEFAULT_DEADLINE_SETTINGS: ContiDeadlineSettings = {
+    enabled: true,
+    weekday: 2,
+    time: '23:59',
+    quietHoursEnabled: true,
+    escalateToAdmin: true,
+    allowAnonymous: true,
+};
+export type ContiEta = {
+    until: string;
+    message: string;
+    byId: string;
+    updatedAt: string;
 };
 export type ScheduleSlot = {
     id: string; role: WorshipRole; memberId: string | null;
@@ -24,6 +55,10 @@ export type TeamSchedule = {
     id: string; title: string; kind: 'rehearsal' | 'worship'; startsAt: string; endsAt: string;
     location: string; notes: string; cancelled: boolean; slots: ScheduleSlot[];
     setlistTitle?: string | null; setlistSongs?: string[] | null; setlistId?: string | null;
+    /** 일정별 콘티 마감 시각 오버라이드 (ISO). 없으면 팀 기본 마감 규칙을 따릅니다 */
+    contiDeadlineAt?: string | null;
+    /** 인도자가 알린 콘티 등록 예정 시간 (그 시각까지 요청과 마감 알림을 멈춥니다) */
+    contiEta?: ContiEta | null;
 };
 export type UrgentAlert = {
     id: string; eventId: string; slotId: string | null; kind: 'absence' | 'substitute' | 'notice';
@@ -82,17 +117,37 @@ export type PlanningState = {
     blockedDates?: BlockedDate[];
     partLeads?: PartLead[];
     announcements?: TeamAnnouncement[];
+    /** 팀 기본 콘티 마감 알림 설정 */
+    deadlineSettings?: ContiDeadlineSettings;
+    /** 예약 마감 알림·묶음 독촉 중복 발송 방지 기록 (key → 발송 ISO 시각) */
+    deadlineDispatchLog?: Record<string, string>;
 };
-export const emptyPlanningState = (): PlanningState => ({ version: 1, requests: [], events: [], alerts: [], notifications: [], rotations: [], blockedDates: [], partLeads: [], announcements: [] });
+export const emptyPlanningState = (): PlanningState => ({
+    version: 1,
+    requests: [],
+    events: [],
+    alerts: [],
+    notifications: [],
+    rotations: [],
+    blockedDates: [],
+    partLeads: [],
+    announcements: [],
+    deadlineSettings: { ...DEFAULT_DEADLINE_SETTINGS },
+    deadlineDispatchLog: {},
+});
 export type ScheduleInput = {
     title: string; kind: TeamSchedule['kind']; startsAt: string; endsAt: string; location: string; notes: string;
     setlistTitle?: string | null; setlistSongs?: string[] | null; setlistId?: string | null;
 };
 export type PlanningCommand =
-    | { type: 'request.create'; setlistId: string; setlistTitle: string; kind: SetlistRequest['kind']; body: string; leaderId: string }
+    | { type: 'request.create'; setlistId: string; setlistTitle: string; kind: SetlistRequest['kind']; body: string; leaderId: string; eventId?: string; anonymous?: boolean }
     | { type: 'request.reply'; requestId: string; body: string }
     | { type: 'request.status'; requestId: string; status: SetlistRequest['status'] }
     | { type: 'request.delete'; requestId: string }
+    | { type: 'deadline.settings'; settings: ContiDeadlineSettings }
+    | { type: 'event.setDeadline'; eventId: string; deadlineAt: string | null }
+    | { type: 'conti.nudge'; eventId: string; setlistId?: string; setlistTitle?: string; body: string; anonymous?: boolean; leaderId?: string }
+    | { type: 'conti.setEta'; eventId: string; until: string | null; message?: string }
     | { type: 'event.save'; eventId?: string; input: ScheduleInput }
     | { type: 'event.cancel'; eventId: string }
     | { type: 'event.delete'; eventId: string }

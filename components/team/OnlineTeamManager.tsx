@@ -36,6 +36,7 @@ import {
 import { worshipRoles, type OnlineTeam, type WorshipRole } from '@/types/team';
 import type { TeamPolicy } from '@/lib/permissions';
 import TeamPolicyPanel from './TeamPolicyPanel';
+import TeamDeadlineSettingsPanel from './TeamDeadlineSettingsPanel';
 import ProfileNameField from './ProfileNameField';
 import InviteCode from './InviteCode';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -647,10 +648,13 @@ export default function OnlineTeamManager({
                         </section>
                     </div>
 
-                    {/* 권한 · 내 이름 */}
+                    {/* 권한 · 콘티 마감 알림 · 내 이름 */}
                     {me ? (
                         <div className="grid gap-10 border-t border-border/70 pt-8 xl:grid-cols-[minmax(0,1fr)_20rem] xl:gap-x-12">
-                            <TeamPolicyPanel teamId={team.id} policy={policy} me={me} titleClassName={sectionTitle} />
+                            <div className="space-y-10">
+                                <TeamPolicyPanel teamId={team.id} policy={policy} me={me} titleClassName={sectionTitle} />
+                                <TeamDeadlineSettingsPanel teamId={team.id} me={me} titleClassName={sectionTitle} />
+                            </div>
                             <ProfileNameField name={profileName} titleClassName={sectionTitle} />
                         </div>
                     ) : null}

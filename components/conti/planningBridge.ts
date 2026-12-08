@@ -3,10 +3,11 @@
  * 순수 함수만 있어 서버·브라우저·테스트 어디서나 같은 결과를 냅니다.
  */
 
-import { requestKinds, requestStatuses, type PlanningCommand, type PlanningNotification, type PlanningState, type SetlistRequest, type TeamSchedule, type UrgentAlert } from '@/types/planning';
+import { DEFAULT_DEADLINE_SETTINGS, requestKinds, requestStatuses, type ContiDeadlineSettings, type ContiEta, type PlanningCommand, type PlanningNotification, type PlanningState, type SetlistRequest, type TeamSchedule, type UrgentAlert } from '@/types/planning';
 import { worshipRoles, type TeamMember, type WorshipRole } from '@/types/team';
 import { canHandleSlot, canManagePlanning, leadParts, type LeadPart } from '@/types/planning';
 import { slotKeepers, substituteOptions, type SlotKeeper, type SubstituteOption } from '@/lib/planning';
+import { ANONYMOUS_AUTHOR_ID, ANONYMOUS_LABEL, normalizeDeadlineSettings } from '@/lib/contiDeadline';
 import { DEFAULT_POLICY, type TeamPolicy } from '@/lib/permissions';
 import { linkedSetlistId } from '@/lib/serviceLink';
 import { diffDays, relativeTime, seoulDateTime, type ContiSetlist } from './model';
@@ -81,6 +82,7 @@ export interface PartLeadGroup {
 
 export interface ServiceDay {
     eventId: string;
+    startsAt?: string;
     date: string;
     time: string;
     endTime: string;
@@ -88,6 +90,8 @@ export interface ServiceDay {
     place: string;
     setlistId: string | null;
     setlistTitle: string | null;
+    contiDeadlineAt?: string | null;
+    contiEta?: ContiEta | null;
     assignments: PartAssignment[];
     counts: { total: number; confirmed: number; pending: number; declined: number; vacant: number };
 }
@@ -125,6 +129,7 @@ export interface RequestItem {
     body: string;
     author: string | null;
     authorId: string;
+    anonymous?: boolean;
     context: string;
     createdAt: string;
     ago: string;
@@ -136,7 +141,7 @@ export interface RequestItem {
     mine: boolean;
     canReply: boolean;
     canResolve: boolean;
-    /** 긴급 요청(결석·대체)일 때 */
+    /** 긴급 요청(결석·대체) 또는 콘티 독촉일 때 연결된 일정 ID */
     eventId?: string;
     slotId?: string | null;
     canVolunteer?: boolean;
@@ -198,6 +203,8 @@ export interface PlanningView {
     openRequestCount: number;
     /** 마감하지 않은 팀 공지 (내가 받은 것 · 내가 쓴 것) */
     announcements: AnnouncementItem[];
+    /** 팀 콘티 마감 알림 설정 */
+    deadlineSettings?: ContiDeadlineSettings;
     actions: PlanningActions | null;
     /** 일정·요청 화면 주소 (관리 기능은 그곳에서) */
     planningHref: string;
@@ -218,6 +225,7 @@ export const EMPTY_PLANNING_VIEW: PlanningView = {
     unreadCount: 0,
     openRequestCount: 0,
     announcements: [],
+    deadlineSettings: { ...DEFAULT_DEADLINE_SETTINGS },
     actions: null,
     planningHref: '/dashboard/planning',
 };
@@ -236,7 +244,7 @@ export interface BuildInput {
     feedSeenAt?: string | null;
 }
 
-export type BuiltPlanning = Pick<PlanningView, 'viewer' | 'roster' | 'partLeads' | 'services' | 'events' | 'requests' | 'notices' | 'unreadCount' | 'openRequestCount' | 'announcements'>;
+export type BuiltPlanning = Pick<PlanningView, 'viewer' | 'roster' | 'partLeads' | 'services' | 'events' | 'requests' | 'notices' | 'unreadCount' | 'openRequestCount' | 'announcements' | 'deadlineSettings'>;
 
 export interface AnnouncementItem {
     id: string;
@@ -315,6 +323,7 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
                 }));
             return {
                 eventId: event.id,
+                startsAt: event.startsAt,
                 date,
                 time,
                 endTime: seoulDateTime(event.endsAt).time,
@@ -323,6 +332,8 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
                 // 일정에서 고른 콘티가 없으면 같은 날 콘티로 잇습니다 (lib/serviceLink).
                 setlistId: linkedSetlistId(event, linkable) ?? event.setlistId ?? null,
                 setlistTitle: event.setlistTitle ?? setlistTitleOf(linkedSetlistId(event, linkable)),
+                contiDeadlineAt: event.contiDeadlineAt ?? null,
+                contiEta: event.contiEta ?? null,
                 assignments,
                 counts: {
                     total: assignments.length,
@@ -354,6 +365,7 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
 
     const requests: RequestItem[] = state.requests.map((request): RequestItem => {
         const canResolve = request.leaderId === userId || owner;
+        const hidden = request.authorId === ANONYMOUS_AUTHOR_ID || (Boolean(request.anonymous) && request.authorId !== userId);
         return {
             id: request.id,
             source: 'request',
@@ -361,18 +373,26 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
             kindLabel: requestKinds[request.kind],
             title: firstLine(request.body),
             body: request.body,
-            author: nameOf(request.authorId),
-            authorId: request.authorId,
+            author: hidden ? ANONYMOUS_LABEL : nameOf(request.authorId),
+            authorId: hidden ? ANONYMOUS_AUTHOR_ID : request.authorId,
+            anonymous: Boolean(request.anonymous),
             context: request.setlistTitle,
             createdAt: request.createdAt,
             ago: ago(request.createdAt),
             done: request.status === 'resolved',
             status: request.status,
             statusLabel: requestStatuses[request.status],
-            replies: request.replies.map((reply) => ({ id: reply.id, author: nameOf(reply.authorId), text: reply.body, ago: ago(reply.createdAt), mine: reply.authorId === userId })),
+            replies: request.replies.map((reply) => ({
+                id: reply.id,
+                author: reply.authorId === ANONYMOUS_AUTHOR_ID ? ANONYMOUS_LABEL : nameOf(reply.authorId),
+                text: reply.body,
+                ago: ago(reply.createdAt),
+                mine: reply.authorId === userId,
+            })),
             mine: request.authorId === userId,
             canReply: canResolve || request.authorId === userId,
             canResolve,
+            eventId: request.eventId,
         };
     });
 
@@ -526,6 +546,7 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
                 };
             })
             .sort((a, b) => Number(b.needsMyAck) - Number(a.needsMyAck) || b.createdAt.localeCompare(a.createdAt)),
+        deadlineSettings: normalizeDeadlineSettings(state.deadlineSettings),
     };
 }
 
@@ -534,7 +555,7 @@ export function classifyNotice(item: Pick<PlanningNotification, 'title' | 'targe
     const title = item.title;
     if (item.target === 'announcements') return 'announcement';
     if (title.includes('답변')) return 'reply';
-    if (title.startsWith('콘티 ') && (title.includes('요청') || title.includes('질문'))) return 'request';
+    if ((title.startsWith('콘티 ') || title.includes('콘티를 ')) && (title.includes('요청') || title.includes('질문'))) return 'request';
     if (title.includes('초대') || title.includes('참석 여부를 확정')) return 'invite';
     if (title.startsWith('참석')) return 'accept';
     if (title.startsWith('결석')) return 'decline';

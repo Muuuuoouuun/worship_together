@@ -24,6 +24,7 @@ import { useConti } from './context';
 import { EVENT_KIND } from './planningUi';
 import { AddButton, Avatar, AvatarStack, Eyebrow, KeyText, RoundIconButton, SampleChip, ScreenTitle, SectionTitle, TONE_BLOCK, TONE_DOT, TONE_ICON, body, ink, line, selected, sub, todayText, STATUS, dashed, divide, ringCard } from './ui';
 import { NoticeAvatar } from './AlertsScreen';
+import ContiDeadlineCard from './ContiDeadlineCard';
 
 export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) => void; openOrder: (id: string) => void }) {
     const { today, setlists, thisWeekId, editor, planning } = useConti();
@@ -158,6 +159,8 @@ export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) =
                     </div>
                 )}
             </section>
+
+            <ContiDeadlineCard setlist={setlist} />
 
             <section aria-label="팀 소식" className="space-y-1">
                 <SectionTitle

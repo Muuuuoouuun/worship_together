@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { ArrowUp, Check, ExternalLink } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ANONYMOUS_AUTHOR_ID, ANONYMOUS_LABEL } from '@/lib/contiDeadline';
 import { useConti } from './context';
 import type { RequestItem } from './planningBridge';
 import { PlanningError, pill, pillOn, useDispatch } from './planningUi';
@@ -133,12 +134,16 @@ function RequestRow({ request, expanded, onToggle }: { request: RequestItem; exp
                     <Eyebrow>
                         {request.kindLabel} · {request.context}
                         {request.status === 'reviewing' && <span className={cn('ml-1', attentionText)}>· {request.statusLabel}</span>}
-                        {request.mine && <span className="ml-1 text-brand">· 내 요청</span>}
+                        {request.mine && <span className="ml-1 text-brand">· {request.anonymous ? '이름 숨김으로 보냄' : '내 요청'}</span>}
                     </Eyebrow>
                     <p className={cn('mt-0.5 text-[15px] font-medium leading-snug', request.done ? cn('line-through decoration-1', sub) : ink)}>{request.title}</p>
                     <p className={cn('mt-2 flex items-center gap-1.5 text-xs', sub)}>
-                        {request.author && <Avatar name={request.author} size="xs" />}
-                        <span className={body}>{request.author ?? '팀원'}</span>
+                        {request.authorId === ANONYMOUS_AUTHOR_ID ? (
+                            <span aria-hidden="true" className={cn('inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold', chip, sub)}>?</span>
+                        ) : request.author ? (
+                            <Avatar name={request.author} size="xs" />
+                        ) : null}
+                        <span className={body}>{request.authorId === ANONYMOUS_AUTHOR_ID ? ANONYMOUS_LABEL : request.author ?? '팀원'}</span>
                         <span aria-hidden="true">·</span>
                         {request.ago}
                         {request.replies.length > 0 && (

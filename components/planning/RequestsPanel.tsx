@@ -13,6 +13,7 @@ import {
     type PlanningCommand, type PlanningPanelProps, type SetlistRequest,
 } from '@/types/planning';
 import { isPlaceholderMember } from '@/types/team';
+import { ANONYMOUS_AUTHOR_ID, ANONYMOUS_LABEL } from '@/lib/contiDeadline';
 
 type Props = PlanningPanelProps & { initialSetlist?: { id: string; title: string } };
 type RunCommand = (command: PlanningCommand, message: string) => Promise<boolean>;
@@ -100,7 +101,8 @@ function RequestContent({ request, names, userId, owner, disabled, run }: {
     const canChangeStatus = owner || request.leaderId === userId;
     const canReply = canChangeStatus || request.authorId === userId;
     const replies = [...request.replies].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-    const name = (memberId: string) => names.get(memberId) ?? '이전 팀원';
+    const name = (memberId: string) => (memberId === ANONYMOUS_AUTHOR_ID ? ANONYMOUS_LABEL : names.get(memberId) ?? '이전 팀원');
+    const mine = request.authorId === userId;
 
     return (
         <div className="mt-3.5 max-w-3xl space-y-5">
@@ -108,7 +110,10 @@ function RequestContent({ request, names, userId, owner, disabled, run }: {
             <div className="space-y-0.5 text-xs leading-5 text-muted-foreground">
                 <p className="break-words">대상 콘티: <strong className="font-medium text-foreground">{request.setlistTitle}</strong></p>
                 <p className="break-all">{request.setlistId ? `콘티 ID: ${request.setlistId}` : '제목으로 참조한 미등록 콘티'}</p>
-                <p className="break-words">작성자 {name(request.authorId)} → 받는 인도자 {name(request.leaderId)}</p>
+                <p className="break-words">
+                    작성자 {name(request.authorId)}
+                    {mine && request.anonymous ? ' (이름 숨김으로 보냄)' : ''} → 받는 인도자 {name(request.leaderId)}
+                </p>
                 <p>작성 <time dateTime={request.createdAt}>{planningDate(request.createdAt)}</time> · 한국 시간</p>
             </div>
             {canChangeStatus ? (

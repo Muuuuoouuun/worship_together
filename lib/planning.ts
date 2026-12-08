@@ -2,7 +2,8 @@ import * as z from 'zod';
 import { createClientId } from './clientId';
 import { isPlaceholderMember, worshipRoles, type TeamMember } from '../types/team';
 import { DEFAULT_POLICY, can, receivesManagerNotices, type TeamPolicy } from './permissions';
-import { canHandleSlot, canManagePlanning, emptyPlanningState, leadParts, partOfRole, planningDate, planningDay, requestKinds, scheduleTemplates, type LeadPart, type PlanningCommand, type PlanningState, type PlanningTarget, type RotationGroup, type ScheduleSlot, type TeamAnnouncement, type TeamSchedule } from '../types/planning';
+import { canHandleSlot, canManagePlanning, DEFAULT_DEADLINE_SETTINGS, emptyPlanningState, leadParts, partOfRole, planningDate, planningDay, requestKinds, scheduleTemplates, type LeadPart, type PlanningCommand, type PlanningState, type PlanningTarget, type RotationGroup, type ScheduleSlot, type TeamAnnouncement, type TeamSchedule } from '../types/planning';
+import { ANONYMOUS_AUTHOR_ID, ANONYMOUS_LABEL, deadlineDutyMemberIds, deadlineLeaderIds, normalizeDeadlineSettings, NUDGE_COOLDOWN_MS } from './contiDeadline';
 
 const id = z.string().min(1).max(200);
 const body = z.string().trim().min(1, '내용을 입력해주세요.').max(1500);
@@ -17,6 +18,20 @@ const scheduleInput = z.object({
     setlistTitle: z.string().trim().max(120).nullish(),
     setlistSongs: z.array(z.string().trim().max(100)).max(30).nullish(),
     setlistId: z.string().trim().max(200).nullish(),
+});
+const deadlineSettingsSchema = z.object({
+    enabled: z.boolean(),
+    weekday: z.number().int().min(0).max(6),
+    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+    quietHoursEnabled: z.boolean(),
+    escalateToAdmin: z.boolean(),
+    allowAnonymous: z.boolean(),
+});
+const contiEtaSchema = z.object({
+    until: z.string(),
+    message: z.string(),
+    byId: id,
+    updatedAt: z.string(),
 });
 const rotationTeamSchema = z.object({ id, name: z.string().trim().min(1).max(50), memberIds: z.array(id) });
 const rotationGroupSchema = z.object({
@@ -35,10 +50,14 @@ const announcementAudience = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('event'), eventId: id }),
 ]);
 const commandSchema = z.discriminatedUnion('type', [
-    z.object({ type: z.literal('request.create'), setlistId: z.string().max(200), setlistTitle: z.string().trim().min(1).max(120), kind: z.enum(['question', 'reminder', 'change']), body, leaderId: id }),
+    z.object({ type: z.literal('request.create'), setlistId: z.string().max(200), setlistTitle: z.string().trim().min(1).max(120), kind: z.enum(['question', 'reminder', 'change']), body, leaderId: id, eventId: id.optional(), anonymous: z.boolean().optional() }),
     z.object({ type: z.literal('request.reply'), requestId: id, body }),
     z.object({ type: z.literal('request.status'), requestId: id, status: z.enum(['open', 'reviewing', 'resolved']) }),
     z.object({ type: z.literal('request.delete'), requestId: id }),
+    z.object({ type: z.literal('deadline.settings'), settings: deadlineSettingsSchema }),
+    z.object({ type: z.literal('event.setDeadline'), eventId: id, deadlineAt: z.iso.datetime({ offset: true }).nullable() }),
+    z.object({ type: z.literal('conti.nudge'), eventId: id, setlistId: z.string().max(200).optional(), setlistTitle: z.string().trim().max(120).optional(), body: z.string().trim().min(1, '요청 내용을 입력해주세요.').max(300), anonymous: z.boolean().optional(), leaderId: id.optional() }),
+    z.object({ type: z.literal('conti.setEta'), eventId: id, until: z.iso.datetime({ offset: true }).nullable(), message: z.string().trim().max(200).optional() }),
     z.object({ type: z.literal('event.save'), eventId: id.optional(), input: scheduleInput }),
     z.object({ type: z.literal('event.cancel'), eventId: id }),
     z.object({ type: z.literal('event.delete'), eventId: id }),
@@ -121,20 +140,30 @@ const commandSchema = z.discriminatedUnion('type', [
 const stamp = z.string();
 const stateSchema = z.object({
     version: z.literal(1),
-    requests: z.array(z.object({ id, setlistId: z.string(), setlistTitle: z.string(), kind: z.enum(['question', 'reminder', 'change']), body: z.string(), authorId: id, leaderId: id, status: z.enum(['open', 'reviewing', 'resolved']), createdAt: stamp, updatedAt: stamp, replies: z.array(z.object({ id, authorId: id, body: z.string(), createdAt: stamp })) })),
-    events: z.array(scheduleInput.extend({ id, cancelled: z.boolean(), slots: z.array(z.object({ id, role, memberId: id.nullable(), attendance: z.enum(['pending', 'confirmed', 'absent']), volunteers: z.array(id), invitedAt: stamp.optional(), respondedAt: stamp.optional(), declineReason: z.string().optional(), asked: z.array(id).optional(), passed: z.array(id).optional() })) })),
+    requests: z.array(z.object({ id, setlistId: z.string(), setlistTitle: z.string(), kind: z.enum(['question', 'reminder', 'change']), body: z.string(), authorId: id, leaderId: id, status: z.enum(['open', 'reviewing', 'resolved']), createdAt: stamp, updatedAt: stamp, replies: z.array(z.object({ id, authorId: id, body: z.string(), createdAt: stamp })), eventId: id.optional(), anonymous: z.boolean().optional() })),
+    events: z.array(scheduleInput.extend({ id, cancelled: z.boolean(), contiDeadlineAt: stamp.nullish(), contiEta: contiEtaSchema.nullish(), slots: z.array(z.object({ id, role, memberId: id.nullable(), attendance: z.enum(['pending', 'confirmed', 'absent']), volunteers: z.array(id), invitedAt: stamp.optional(), respondedAt: stamp.optional(), declineReason: z.string().optional(), asked: z.array(id).optional(), passed: z.array(id).optional() })) })),
     alerts: z.array(z.object({ id, eventId: id, slotId: id.nullable(), kind: z.enum(['absence', 'substitute', 'notice']), body: z.string(), authorId: id, createdAt: stamp, resolvedAt: stamp.nullable() })),
     notifications: z.array(z.object({ id, title: z.string(), body: z.string(), urgent: z.boolean(), target: z.enum(['requests', 'schedule', 'rotation', 'announcements', 'conti']), entityId: id, recipientIds: z.array(id), readBy: z.array(id), createdAt: stamp, slotId: id.optional() })),
     rotations: z.array(rotationGroupSchema).optional().default([]),
     blockedDates: z.array(z.object({ memberId: id, date: z.string(), reason: z.string().optional() })).optional().default([]),
     partLeads: z.array(z.object({ part: z.enum(['band', 'vocal']), memberId: id })).optional().default([]),
     announcements: z.array(z.object({ id, title: z.string(), body: z.string(), authorId: id, createdAt: stamp, audience: announcementAudience, recipientIds: z.array(id), requireAck: z.boolean(), acks: z.array(z.object({ userId: id, at: stamp })), remindedAt: stamp.optional(), closedAt: stamp.nullable() })).optional().default([]),
+    deadlineSettings: deadlineSettingsSchema.optional(),
+    deadlineDispatchLog: z.record(z.string(), stamp).optional().default({}),
 });
 export function parsePlanningState(value: unknown): PlanningState {
     if (value == null) return emptyPlanningState();
     const result = stateSchema.safeParse(value);
     if (!result.success) throw new Error('저장된 일정 자료를 읽지 못했습니다. 새로고침 후 다시 확인해주세요.');
-    return { ...result.data, rotations: result.data.rotations ?? [], blockedDates: result.data.blockedDates ?? [], partLeads: result.data.partLeads ?? [], announcements: result.data.announcements ?? [] };
+    return {
+        ...result.data,
+        rotations: result.data.rotations ?? [],
+        blockedDates: result.data.blockedDates ?? [],
+        partLeads: result.data.partLeads ?? [],
+        announcements: result.data.announcements ?? [],
+        deadlineSettings: normalizeDeadlineSettings(result.data.deadlineSettings ?? DEFAULT_DEADLINE_SETTINGS),
+        deadlineDispatchLog: result.data.deadlineDispatchLog ?? {},
+    };
 }
 export function planningForViewer(state: PlanningState, members: TeamMember[], userId: string, policy: TeamPolicy = DEFAULT_POLICY): PlanningState {
     const me = members.find(member => member.userId === userId);
@@ -144,7 +173,22 @@ export function planningForViewer(state: PlanningState, members: TeamMember[], u
     const announcer = can(me, policy, 'announce');
     return {
         ...state,
-        requests: state.requests.filter(item => item.authorId === userId || item.leaderId === userId || owner),
+        deadlineSettings: normalizeDeadlineSettings(state.deadlineSettings),
+        deadlineDispatchLog: undefined,
+        requests: state.requests
+            .filter(item => item.authorId === userId || item.leaderId === userId || owner)
+            .map(item => {
+                // 이름 숨김 요청은 작성자 본인 외(인도자·관리자 포함)에게는 작성자 ID를 제거해 내려보냅니다.
+                if (item.anonymous && item.authorId !== userId) {
+                    const hiddenAuthor = item.authorId;
+                    return {
+                        ...item,
+                        authorId: ANONYMOUS_AUTHOR_ID,
+                        replies: item.replies.map(reply => reply.authorId === hiddenAuthor ? { ...reply, authorId: ANONYMOUS_AUTHOR_ID } : reply),
+                    };
+                }
+                return item;
+            }),
         notifications: state.notifications.filter(item => item.recipientIds.includes(userId)),
         announcements: (state.announcements ?? []).filter(item => announcer || item.authorId === userId || item.recipientIds.includes(userId)),
     };
@@ -272,6 +316,8 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
     switch (command.type) {
         case 'request.create': {
             if (!leaderIds(members).includes(command.leaderId)) throw new Error('수신할 인도자 또는 관리자를 선택해주세요.');
+            const deadlineSettings = normalizeDeadlineSettings(state.deadlineSettings);
+            if (command.anonymous && !deadlineSettings.allowAnonymous) throw new Error('이 팀에서는 이름 숨김 요청을 사용하지 않아요.');
             if (state.requests.length >= 300) {
                 const pruneIndex = state.requests.findLastIndex ? state.requests.findLastIndex(r => r.status === 'resolved') : -1;
                 if (pruneIndex !== -1) {
@@ -283,6 +329,110 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
             const requestId = createClientId();
             state.requests.unshift({ ...command, id: requestId, authorId: userId, status: 'open', createdAt: now, updatedAt: now, replies: [] });
             notify([command.leaderId], `콘티 ${requestKinds[command.kind]}`, `${command.setlistTitle} · ${command.body}`, 'requests', requestId);
+            break;
+        }
+        case 'deadline.settings': {
+            if (actor.permission !== 'owner') throw new Error('팀 관리자만 콘티 마감 기본 규칙을 바꿀 수 있어요.');
+            state.deadlineSettings = normalizeDeadlineSettings(command.settings);
+            break;
+        }
+        case 'event.setDeadline': {
+            const event = eventById(command.eventId);
+            const assignedLeaders = deadlineLeaderIds(event, members);
+            const canAdjust = actor.permission === 'owner' || actor.role === 'leader' || assignedLeaders.includes(userId);
+            if (!canAdjust) throw new Error('인도자 또는 팀 관리자만 일정별 마감 시각을 바꿀 수 있어요.');
+            if (command.deadlineAt === null) {
+                event.contiDeadlineAt = null;
+            } else {
+                const parsedMs = Date.parse(command.deadlineAt);
+                if (Number.isNaN(parsedMs)) throw new Error('마감 시각 형식을 확인해주세요.');
+                event.contiDeadlineAt = new Date(parsedMs).toISOString();
+            }
+            break;
+        }
+        case 'conti.nudge': {
+            const event = eventById(command.eventId);
+            const settings = normalizeDeadlineSettings(state.deadlineSettings);
+            if (command.anonymous && !settings.allowAnonymous) throw new Error('이 팀에서는 이름 숨김 요청을 사용하지 않아요.');
+            const assignedSlots = event.slots.filter(slot => slot.memberId && slot.attendance !== 'absent');
+            if (assignedSlots.length > 0 && !assignedSlots.some(slot => slot.memberId === userId)) {
+                throw new Error('이 예배에 배정된 팀원만 콘티를 요청할 수 있어요.');
+            }
+            if (event.contiEta && Date.parse(event.contiEta.until) > Date.now()) {
+                throw new Error('인도자가 알려 준 예정 시간까지는 요청할 수 없어요.');
+            }
+            const recentMine = state.requests.find(
+                item => item.kind === 'reminder' && item.eventId === event.id && item.authorId === userId && Date.now() - Date.parse(item.createdAt) < NUDGE_COOLDOWN_MS,
+            );
+            if (recentMine) throw new Error('같은 예배에는 3시간에 한 번만 요청할 수 있어요.');
+            const leaders = deadlineLeaderIds(event, members);
+            const targetLeader = command.leaderId && leaderIds(members).includes(command.leaderId)
+                ? command.leaderId
+                : leaders.find(id => id !== userId) ?? leaders[0];
+            if (!targetLeader) throw new Error('요청을 받을 인도자 또는 관리자가 없습니다.');
+            if (state.requests.length >= 300) {
+                const pruneIndex = state.requests.findLastIndex ? state.requests.findLastIndex(r => r.status === 'resolved') : -1;
+                if (pruneIndex !== -1) state.requests.splice(pruneIndex, 1);
+                else throw new Error('요청 보관 한도에 도달했습니다.');
+            }
+            const requestId = createClientId();
+            const setlistTitle = command.setlistTitle?.trim() || event.setlistTitle || event.title;
+            state.requests.unshift({
+                id: requestId,
+                setlistId: command.setlistId ?? event.setlistId ?? '',
+                setlistTitle,
+                kind: 'reminder',
+                body: command.body,
+                authorId: userId,
+                leaderId: targetLeader,
+                status: 'open',
+                createdAt: now,
+                updatedAt: now,
+                replies: [],
+                eventId: event.id,
+                anonymous: Boolean(command.anonymous),
+            });
+            // 인도자 알림은 3시간 단위로 묶어서 발송합니다.
+            state.deadlineDispatchLog = state.deadlineDispatchLog ?? {};
+            const batchKey = `nudge:${event.id}`;
+            const lastBatchAt = state.deadlineDispatchLog[batchKey];
+            const canSendBatch = !lastBatchAt || Date.now() - Date.parse(lastBatchAt) >= NUDGE_COOLDOWN_MS;
+            if (canSendBatch) {
+                const waiting = state.requests.filter(item => item.kind === 'reminder' && item.eventId === event.id && item.status !== 'resolved');
+                const namedFirst = waiting.find(item => !item.anonymous);
+                const firstActorName = namedFirst ? members.find(m => m.userId === namedFirst.authorId)?.name : null;
+                const summary = firstActorName
+                    ? waiting.length > 1
+                        ? `${firstActorName} 외 ${waiting.length - 1}명이 콘티를 요청했어요`
+                        : `${firstActorName}님이 콘티를 요청했어요`
+                    : waiting.length > 1
+                        ? `팀원 ${waiting.length}명이 콘티를 요청했어요`
+                        : `${ANONYMOUS_LABEL}이 콘티를 요청했어요`;
+                const targetLeaders = [...new Set([targetLeader, ...leaders])];
+                notify(targetLeaders, summary, `${setlistTitle} · ${command.body}`, 'requests', requestId);
+                state.deadlineDispatchLog[batchKey] = now;
+            }
+            break;
+        }
+        case 'conti.setEta': {
+            const event = eventById(command.eventId);
+            const leaders = deadlineLeaderIds(event, members);
+            const canSetEta = actor.permission === 'owner' || actor.role === 'leader' || leaders.includes(userId);
+            if (!canSetEta) throw new Error('요청을 받은 인도자 또는 팀 관리자만 예정 시간을 알릴 수 있어요.');
+            if (command.until === null) {
+                event.contiEta = null;
+                break;
+            }
+            const untilMs = Date.parse(command.until);
+            if (Number.isNaN(untilMs) || untilMs <= Date.now()) throw new Error('예정 시간은 지금 이후 시각으로 정해주세요.');
+            const message = command.message?.trim() || `${planningDate(new Date(untilMs).toISOString())}까지 올릴게요`;
+            event.contiEta = { until: new Date(untilMs).toISOString(), message, byId: userId, updatedAt: now };
+            const waitingAuthors = state.requests
+                .filter(item => item.kind === 'reminder' && item.eventId === event.id && item.status !== 'resolved')
+                .map(item => item.authorId);
+            const dutyMembers = deadlineDutyMemberIds(event, members);
+            const recipients = [...new Set([...waitingAuthors, ...dutyMembers])];
+            notify(recipients, '콘티 예정 시간이 공유됐어요', `${actor.name} · ${event.title} · ${message}`, event.setlistId ? 'conti' : 'requests', event.setlistId ?? event.id);
             break;
         }
         case 'request.delete': {
@@ -329,6 +479,8 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
                 setlistTitle: existing?.setlistTitle,
                 setlistSongs: existing?.setlistSongs,
                 setlistId: existing?.setlistId,
+                contiDeadlineAt: existing?.contiDeadlineAt,
+                contiEta: existing?.contiEta,
                 ...command.input,
                 startsAt: new Date(start).toISOString(),
                 endsAt: new Date(end).toISOString(),
@@ -1048,6 +1200,12 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
             if (idx === -1) throw new Error('등록된 불가일이 아닙니다.');
             state.blockedDates.splice(idx, 1);
             break;
+        }
+    }
+    if (state.deadlineDispatchLog) {
+        const entries = Object.entries(state.deadlineDispatchLog);
+        if (entries.length > 500) {
+            state.deadlineDispatchLog = Object.fromEntries(entries.sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500));
         }
     }
     state.notifications = state.notifications.slice(0, 500);
