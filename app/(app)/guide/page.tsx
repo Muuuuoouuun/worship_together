@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowRight, BookOpen, Headphones, Play, UsersRound } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
+import { practiceLiveHref } from '@/lib/routes';
 
 export const metadata: Metadata = { title: '처음 사용 안내' };
 
@@ -30,7 +31,7 @@ const courses = [
             ['내 역할을 확인해요', '팀에 참여한 뒤 명단의 역할이 “음향” 또는 “영상·자막”인지 확인하세요. 다른 역할이면 관리자에게 알려주세요.'],
             ['예배 순서를 미리 봐요', '“콘티·악보”에서 곡·Key·특이사항을 확인하세요. 진행 중인 예배에 입장하면 현재 곡과 다음 진행을 함께 볼 수 있어요.'],
             ['받은 신호를 확인해요', '“보컬 올려요” 같은 큐가 오면 내용을 보고 확인하세요. 기기에 전달된 표시와 사람이 확인한 표시는 달라요.'],
-        ], href: '/session/drafts/live-preview?control=0', action: '팀원 화면 연습하기',
+        ], href: practiceLiveHref({ control: false, returnTo: '/guide' }), action: '팀원 화면 연습하기',
     },
 ];
 
@@ -49,8 +50,8 @@ export default function GuidePage() {
             <div className="flex items-center gap-3"><Play className="size-5 text-brand" aria-hidden="true" /><h2 id="practice-title" className="text-lg font-semibold">먼저 연습해 볼까요?</h2></div>
             <p className="mt-2 text-sm leading-6 text-muted-foreground">로그인 없이 예시 곡으로 곡 넘기기·악보·큐를 체험하세요. 연습 화면의 신호는 실제 팀에 보내지 않아요. 휴대폰에서는 하단 탭, 컴퓨터에서는 넓은 악보 화면이 열려요.</p>
             <div className="mt-4 flex flex-wrap gap-2">
-                <Link href="/session/drafts/live-preview?control=0" className={buttonVariants({ size: 'sm' })}>팀원으로 연습 <ArrowRight aria-hidden="true" /></Link>
-                <Link href="/session/drafts/live-preview" className={buttonVariants({ variant: 'outline', size: 'sm' })}>인도자로 연습</Link>
+                <Link href={practiceLiveHref({ control: false, returnTo: '/guide' })} className={buttonVariants({ size: 'sm' })}>팀원으로 연습 <ArrowRight aria-hidden="true" /></Link>
+                <Link href={practiceLiveHref({ returnTo: '/guide' })} className={buttonVariants({ variant: 'outline', size: 'sm' })}>인도자로 연습</Link>
             </div>
         </section>
 

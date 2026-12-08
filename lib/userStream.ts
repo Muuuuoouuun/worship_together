@@ -14,6 +14,13 @@ export interface UserStreamEvent {
     createdAt: string;
 }
 
+interface ActiveUserStream {
+    reconnect: () => void;
+    isOpen: () => boolean;
+}
+
+const activeUserStreams = new Set<ActiveUserStream>();
+
 export function subscribeUserStream(exclude: string, listener: (event: UserStreamEvent) => void): () => void {
     if (typeof EventSource === 'undefined') return () => {};
     let source: EventSource | null = null;
@@ -23,7 +30,12 @@ export function subscribeUserStream(exclude: string, listener: (event: UserStrea
     let stopped = false;
 
     const open = () => {
+        if (stopped) return;
         source?.close();
+        if (retry) {
+            clearTimeout(retry);
+            retry = null;
+        }
         const params = new URLSearchParams({ exclude });
         if (lastId !== null) params.set('after', String(lastId));
         const current = new EventSource(`/api/me/stream?${params}`);
@@ -51,10 +63,24 @@ export function subscribeUserStream(exclude: string, listener: (event: UserStrea
             }, Math.min(30_000, 2_000 * 2 ** Math.min(failures, 4)));
         };
     };
+
+    const handle: ActiveUserStream = {
+        reconnect: () => open(),
+        isOpen: () => source?.readyState === EventSource.OPEN,
+    };
+    activeUserStreams.add(handle);
     open();
     return () => {
         stopped = true;
+        activeUserStreams.delete(handle);
         source?.close();
         if (retry) clearTimeout(retry);
     };
+}
+
+/** 네트워크가 돌아오거나 모바일 앱이 백그라운드에서 깨어났을 때 다른 팀 알림 스트림도 바로 다시 연결합니다. */
+export function reconnectUserStreams(force = false) {
+    activeUserStreams.forEach((stream) => {
+        if (force || !stream.isOpen()) stream.reconnect();
+    });
 }

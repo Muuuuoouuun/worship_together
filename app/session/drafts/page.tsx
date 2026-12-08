@@ -13,6 +13,7 @@ import type { DraftScreenProps } from '@/components/session/drafts/types';
 
 export const metadata: Metadata = {
     title: '예배 중 디자인 시안',
+    robots: { index: false, follow: false },
 };
 
 const SCREENS: Record<DraftVersionId, (props: DraftScreenProps) => ReactNode> = {

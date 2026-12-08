@@ -3,6 +3,8 @@ import { redirect } from 'next/navigation';
 import { getViewer } from '@/lib/server/viewer';
 import Onboarding from '@/components/onboarding/Onboarding';
 
+import { loginHref, welcomeHref } from '@/lib/routes';
+
 export const metadata: Metadata = { title: '시작하기', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 
@@ -12,13 +14,16 @@ export const dynamic = 'force-dynamic';
  */
 export default async function WelcomePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
     const [viewer, params] = await Promise.all([getViewer(), searchParams]);
-    if (!viewer) redirect('/login?callbackUrl=/welcome');
+    const step = typeof params.step === 'string' ? params.step : '';
     const code = typeof params.code === 'string' ? params.code : '';
+    if (!viewer) {
+        redirect(loginHref(welcomeHref({ step: step || undefined, code: code || undefined })));
+    }
     return (
         <Onboarding
             name={viewer.profile.name}
             hasTeams={viewer.teams.length > 0}
-            startAtTeam={params.step === 'team' || viewer.teams.length > 0 || Boolean(code)}
+            startAtTeam={step === 'team' || viewer.teams.length > 0 || Boolean(code)}
             initialCode={code}
         />
     );

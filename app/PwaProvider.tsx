@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import MobileAppBridge from "@/components/app/MobileAppBridge";
 import PwaInstallPrompt from "@/components/ui/PwaInstallPrompt";
 
 export default function PwaProvider() {
@@ -13,10 +14,23 @@ export default function PwaProvider() {
       return;
     }
 
+    let registration: ServiceWorkerRegistration | null = null;
+
     const registerServiceWorker = () => {
-      navigator.serviceWorker.register("/sw.js").catch((error) => {
-        console.warn("Service worker registration failed:", error);
-      });
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/" })
+        .then((reg) => {
+          registration = reg;
+        })
+        .catch((error) => {
+          console.warn("Service worker registration failed:", error);
+        });
+    };
+
+    const checkForUpdate = () => {
+      if (document.visibilityState === "visible") {
+        void registration?.update().catch(() => {});
+      }
     };
 
     if (document.readyState === "complete") {
@@ -25,11 +39,20 @@ export default function PwaProvider() {
       window.addEventListener("load", registerServiceWorker, { once: true });
     }
 
+    document.addEventListener("visibilitychange", checkForUpdate);
+    window.addEventListener("online", checkForUpdate);
+
     return () => {
       window.removeEventListener("load", registerServiceWorker);
+      document.removeEventListener("visibilitychange", checkForUpdate);
+      window.removeEventListener("online", checkForUpdate);
     };
   }, []);
 
-  return <PwaInstallPrompt />;
+  return (
+    <>
+      <MobileAppBridge />
+      <PwaInstallPrompt />
+    </>
+  );
 }
-

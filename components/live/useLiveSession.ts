@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { can } from '@/lib/permissions';
-import { subscribeTeamStream, type StreamStatus } from '@/lib/teamStream';
+import { reconnectTeamStreams, subscribeTeamStream, type StreamStatus } from '@/lib/teamStream';
 import { notifyDevice } from '@/lib/deviceNotify';
+import { contiOrderHref, dashboardHref, songsHref } from '@/lib/routes';
 import type { LiveCueRecord, LiveMovePatch, LivePresence, LiveSessionDetail, LiveState } from '@/lib/server/liveRepository';
 import { worshipRoles } from '@/types/team';
 import {
@@ -197,17 +198,35 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             if (!left.current) presence(sessionId, device, 'heartbeat');
         };
         const timer = setInterval(beat, HEARTBEAT_MS);
-        const onVisible = () => { if (document.visibilityState === 'visible') beat(); };
+        let lastRecover = 0;
+        const recover = (force = false) => {
+            if (!force && document.visibilityState !== 'visible') return;
+            const now = Date.now();
+            if (!force && now - lastRecover < 2_000) return;
+            lastRecover = now;
+            reconnectTeamStreams();
+            beat();
+            void refetch();
+        };
+        const onVisible = () => recover(false);
+        const onOnline = () => recover(true);
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) recover(true);
+        };
         // 창을 닫거나 다른 주소로 떠나면 바로 퇴장 (응답을 기다리지 않는 sendBeacon)
         const onHide = () => {
             if (left.current) return;
             try { navigator.sendBeacon(`/api/live/${encodeURIComponent(sessionId)}`, new Blob([JSON.stringify({ op: 'leave', deviceId: device })], { type: 'text/plain' })); } catch { /* 45초 뒤 서버가 정리 */ }
         };
         document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('online', onOnline);
+        window.addEventListener('pageshow', onPageShow);
         window.addEventListener('pagehide', onHide);
         return () => {
             clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('pageshow', onPageShow);
             window.removeEventListener('pagehide', onHide);
             // 앱 안에서 다른 화면으로 옮기면(뒤로 가기 포함) 퇴장 — 곧바로 다시 그려지는 경우(개발 모드 · 새로 그림)는 취소됩니다.
             if (!left.current) presence(sessionId, device, 'leave');
@@ -383,7 +402,10 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             leave: () => {
                 left.current = true;
                 presentDevices.delete(`${sessionId}:${deviceId.current}`);
-                void post(sessionId, { op: 'leave', deviceId: deviceId.current }).catch(() => {}).finally(() => router.push(exitHref));
+                const destination = detailRef.current && exitHref === '/dashboard'
+                    ? dashboardHref(detailRef.current.session.teamId)
+                    : exitHref;
+                void post(sessionId, { op: 'leave', deviceId: deviceId.current }).catch(() => {}).finally(() => router.push(destination));
             },
             end: () => {
                 void post(sessionId, { op: 'end' }).then(() => {
@@ -431,6 +453,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             ackedByMe: cue.acks.some((ack) => ack.userId === me.userId),
         }));
         const controllers = liveMembers.filter((member) => member.controller && !member.me);
+        const resolvedExitHref = exitHref === '/dashboard' ? dashboardHref(session.teamId) : exitHref;
         return {
             sessionId: session.id,
             teamId: session.teamId,
@@ -456,8 +479,10 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             canCueAll,
             connection: stream === 'online' ? 'online' : stream === 'connecting' ? 'connecting' : 'offline',
             me: { userId: me.userId, name: me.name, role: me.role, group: cueGroupOf(me.role) },
-            exitHref,
-            contiHref: session.snapshot.setlistId ? `/dashboard/songs?tab=order&setlist=${encodeURIComponent(session.snapshot.setlistId)}` : '/dashboard/songs',
+            exitHref: resolvedExitHref,
+            contiHref: session.snapshot.setlistId
+                ? contiOrderHref(session.snapshot.setlistId, session.teamId)
+                : songsHref({ teamId: session.teamId }),
         };
     }, [detail, toasts, stream, exitHref]);
 

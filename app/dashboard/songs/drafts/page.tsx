@@ -6,6 +6,7 @@ import type { ScreenId } from '@/components/conti/model';
 
 export const metadata: Metadata = {
     title: '콘티·순서 디자인 시안',
+    robots: { index: false, follow: false },
 };
 
 interface SetlistDraftsPageProps {

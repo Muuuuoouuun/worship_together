@@ -4,6 +4,7 @@ import DeadlineMockup, { type DeadlinePhase, type DeadlineView } from '@/compone
 
 export const metadata: Metadata = {
     title: '콘티 마감 알림',
+    robots: { index: false, follow: false },
 };
 
 const VIEWS: DeadlineView[] = ['member', 'leader', 'settings', 'alerts'];

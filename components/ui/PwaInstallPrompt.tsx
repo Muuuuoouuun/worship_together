@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { usePathname } from 'next/navigation';
 import { Download, Share, Smartphone, X } from 'lucide-react';
 import { isIOS, isNativeApp, isStandalonePWA } from '@/lib/platform';
+import { isImmersiveAppRoute } from '@/lib/routes';
 
 interface BeforeInstallPromptEvent extends Event {
     prompt: () => Promise<void>;
@@ -23,6 +25,7 @@ function checkIosEligibility(): boolean {
 }
 
 export default function PwaInstallPrompt() {
+    const pathname = usePathname();
     const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
     const [manuallyDismissed, setManuallyDismissed] = useState(false);
 
@@ -66,7 +69,7 @@ export default function PwaInstallPrompt() {
         localStorage.setItem('worship_pwa_prompt_dismissed', Date.now().toString());
     };
 
-    if (manuallyDismissed) return null;
+    if (manuallyDismissed || isImmersiveAppRoute(pathname)) return null;
 
     // 1) Chrome/Android/Desktop 설치 프롬프트가 지원되는 경우
     if (deferredPrompt) {

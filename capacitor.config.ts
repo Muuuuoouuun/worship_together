@@ -1,6 +1,7 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
-const serverUrl = process.env.CAPACITOR_SERVER_URL;
+const serverUrl = process.env.CAPACITOR_SERVER_URL?.trim();
+const isHttpServer = Boolean(serverUrl && serverUrl.startsWith("http://"));
 
 const config: CapacitorConfig = {
   appId: "com.worshiptogether.app",
@@ -10,11 +11,12 @@ const config: CapacitorConfig = {
   server: serverUrl
     ? {
         url: serverUrl,
-        cleartext: serverUrl.startsWith("http://"),
+        cleartext: isHttpServer,
+        errorPath: "index.html",
       }
     : undefined,
   android: {
-    allowMixedContent: true,
+    allowMixedContent: isHttpServer,
     captureInput: true,
     webContentsDebuggingEnabled: process.env.NODE_ENV !== "production",
   },

@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { BellRing, Check } from 'lucide-react';
+import { BellRing, Check, Smartphone } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { deviceNotifyState, requestDeviceNotify, type DeviceNotifyState } from '@/lib/deviceNotify';
+import { isIosBrowserNotInstalled, isNativeApp } from '@/lib/platform';
 import { pushAvailable, syncPushSubscription } from '@/lib/pushClient';
 
 const noop = () => () => {};
@@ -15,6 +16,8 @@ const noop = () => () => {};
  */
 export default function DeviceNotifyToggle({ className, compact = false }: { className?: string; compact?: boolean }) {
     const initial = useSyncExternalStore(noop, deviceNotifyState, () => 'default' as DeviceNotifyState);
+    const nativeShell = useSyncExternalStore(noop, isNativeApp, () => false);
+    const iosNeedsInstall = useSyncExternalStore(noop, isIosBrowserNotInstalled, () => false);
     const [asked, setAsked] = useState<DeviceNotifyState | null>(null);
     const [closedApp, setClosedApp] = useState(false);
     const state = asked ?? initial;
@@ -23,6 +26,40 @@ export default function DeviceNotifyToggle({ className, compact = false }: { cla
         void pushAvailable().then((available) => { if (active) setClosedApp(available); });
         return () => { active = false; };
     }, []);
+    if (nativeShell) {
+        return (
+            <div className={cn('flex items-center gap-3', className)}>
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted text-foreground">
+                    <Smartphone className="size-[18px]" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-medium text-foreground">앱 알림</p>
+                    {compact ? null : (
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            앱을 열어 둔 동안 실시간 알림이 바로 떠요. 앱을 닫았을 때의 푸시는 브라우저 홈 화면 앱에서 지원해요.
+                        </p>
+                    )}
+                </div>
+            </div>
+        );
+    }
+    if (iosNeedsInstall) {
+        return (
+            <div className={cn('flex items-center gap-3', className)}>
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted text-foreground">
+                    <BellRing className="size-[18px]" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-medium text-foreground">이 기기 알림</p>
+                    {compact ? null : (
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            아이폰·아이패드는 사파리 [공유] → [홈 화면에 추가]로 앱을 설치한 뒤 이 기기 알림을 켤 수 있어요.
+                        </p>
+                    )}
+                </div>
+            </div>
+        );
+    }
     if (state === 'unsupported') return null;
     const scope = '예배 시작 · 큐 · 팀 알림 · 공지';
     const text = state === 'granted'

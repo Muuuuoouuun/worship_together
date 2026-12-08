@@ -7,6 +7,7 @@ import { PULSE_DRAFTS, PULSE_DRAFT_IDS, type PulseDraftId, type PulseDraftVersio
 
 export const metadata: Metadata = {
     title: '펄스 · 알림 디자인 시안',
+    robots: { index: false, follow: false },
 };
 
 interface PulseDraftsPageProps {

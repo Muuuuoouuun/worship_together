@@ -56,3 +56,28 @@ export function isMobileOrTablet(): boolean {
     if (!isBrowser()) return false;
     return isIOS() || isAndroid() || window.matchMedia('(max-width: 1024px)').matches;
 }
+
+export type PlatformMode = 'native-android' | 'native-ios' | 'pwa' | 'web';
+
+/**
+ * 현재 실행 환경 구분 (Capacitor 네이티브 앱 / 설치형 PWA / 일반 웹 브라우저)
+ */
+export function getPlatformMode(): PlatformMode {
+    if (!isBrowser()) return 'web';
+    if (isNativeApp()) {
+        const cap = (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor;
+        const platform = cap?.getPlatform?.();
+        if (platform === 'ios' || isIOS()) return 'native-ios';
+        return 'native-android';
+    }
+    if (isStandalonePWA()) return 'pwa';
+    return 'web';
+}
+
+/**
+ * iOS Safari 브라우저에서 아직 홈 화면에 추가하지 않은 상태인지 여부
+ * (iOS 웹 푸시는 홈 화면에 추가된 PWA에서만 지원됨)
+ */
+export function isIosBrowserNotInstalled(): boolean {
+    return isIOS() && !isStandalonePWA() && !isNativeApp();
+}

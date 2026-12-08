@@ -7,7 +7,7 @@ import { registerOnlineTeams, syncTeam, SYNC_NOTICE_EVENT, type SyncNotice } fro
 import { PLANNING_CHANGED_EVENT } from '@/lib/planningDemo';
 import { showAppToast } from '@/lib/appToast';
 import { notifyDevice } from '@/lib/deviceNotify';
-import { subscribeUserStream, type UserStreamEvent } from '@/lib/userStream';
+import { reconnectUserStreams, subscribeUserStream, type UserStreamEvent } from '@/lib/userStream';
 import { liveHref, noticeHref } from '@/lib/noticeLinks';
 import { syncPushSubscription } from '@/lib/pushClient';
 import type { LiveSessionSummary } from '@/lib/server/liveRepository';
@@ -73,6 +73,7 @@ export default function TeamConnection({ value, children }: { value: TeamConnect
     const teamKey = value?.teams.map((team) => team.id).join(',') ?? '';
     const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastResumeAt = useRef(0);
 
     // 이 기기에서 맞출 팀 목록 → 지금 팀부터 받아 오고 나머지 팀도 차례로
     useEffect(() => {
@@ -80,20 +81,31 @@ export default function TeamConnection({ value, children }: { value: TeamConnect
         const ids = teamKey.split(',').filter(Boolean);
         registerOnlineTeams(ids);
         void syncTeam(teamId).then(() => Promise.all(ids.filter((id) => id !== teamId).map((id) => syncTeam(id))));
-        const again = () => {
-            if (document.visibilityState !== 'visible') return;
+        const resume = (force = false) => {
+            if (!force && document.visibilityState !== 'visible') return;
+            const now = Date.now();
+            if (!force && now - lastResumeAt.current < 2_000) return;
+            lastResumeAt.current = now;
             reconnectTeamStreams();
+            reconnectUserStreams(force);
             void syncTeam(teamId);
         };
-        const timer = setInterval(again, 120_000);
-        window.addEventListener('focus', again);
-        window.addEventListener('online', again);
-        document.addEventListener('visibilitychange', again);
+        const onVisible = () => resume(false);
+        const onOnline = () => resume(true);
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) resume(true);
+        };
+        const timer = setInterval(onVisible, 120_000);
+        window.addEventListener('focus', onVisible);
+        window.addEventListener('online', onOnline);
+        window.addEventListener('pageshow', onPageShow);
+        document.addEventListener('visibilitychange', onVisible);
         return () => {
             clearInterval(timer);
-            window.removeEventListener('focus', again);
-            window.removeEventListener('online', again);
-            document.removeEventListener('visibilitychange', again);
+            window.removeEventListener('focus', onVisible);
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('pageshow', onPageShow);
+            document.removeEventListener('visibilitychange', onVisible);
         };
     }, [teamId, teamKey]);
 

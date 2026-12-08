@@ -74,7 +74,7 @@ export default function ClientSessionLoader({ detail, setlistId, requestedTeamId
     }
     if (!resolved) return <TeamModeSkeleton />;
     const here = setlistId
-        ? `/session/${DEMO_SESSION_ID}/team?setlist=${encodeURIComponent(setlistId)}&team=${encodeURIComponent(resolved.session.team_id!)}`
-        : `/session/${resolved.session.id}/team`;
+        ? `/session/${DEMO_SESSION_ID}?setlist=${encodeURIComponent(setlistId)}&team=${encodeURIComponent(resolved.session.team_id!)}`
+        : `/session/${resolved.session.id}`;
     return <LocalLiveScreen key={resolved.session.id} detail={resolved} loginHref={`/login?callbackUrl=${encodeURIComponent(here)}`} />;
 }

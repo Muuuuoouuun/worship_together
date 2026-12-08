@@ -1,16 +1,19 @@
-import { getOnlineTeamName } from '@/lib/server/teams';
-import ClientSessionLoader from '@/components/session/ClientSessionLoader';
-import { getSessionDetail } from '@/lib/data';
-import { notFound } from 'next/navigation';
+import { redirect } from 'next/navigation';
+import { localSessionHref } from '@/lib/routes';
 
 type PageProps = {
     params: Promise<{ id: string }>;
     searchParams: Promise<{ setlist?: string; team?: string }>;
 };
 
-export default async function SessionPage({ params, searchParams }: PageProps) {
+/**
+ * 구 /session/[id]/team 경로는 통합 예배 화면(/session/[id])으로 쿼리를 유지하며 바로 이동합니다.
+ */
+export default async function LegacyTeamSessionRedirect({ params, searchParams }: PageProps) {
     const [{ id }, query] = await Promise.all([params, searchParams]);
-    const detail = await getSessionDetail(id);
-    if (!detail?.session.team_id) notFound();
-    return <ClientSessionLoader onlineTeamName={await getOnlineTeamName(query.team)} detail={detail} setlistId={typeof query.setlist === 'string' ? query.setlist : undefined} requestedTeamId={typeof query.team === 'string' ? query.team : undefined} />;
+    redirect(localSessionHref({
+        sessionId: id,
+        setlistId: typeof query.setlist === 'string' ? query.setlist : undefined,
+        teamId: typeof query.team === 'string' ? query.team : undefined,
+    }));
 }

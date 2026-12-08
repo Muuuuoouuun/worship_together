@@ -208,7 +208,7 @@ function withToast(toasts: LiveToast[], toast: LiveToast) {
     return [toast, ...rest].slice(0, MAX_TOASTS);
 }
 
-export default function LivePreview({ initialControl, showBar, scene }: { initialControl: boolean; showBar: boolean; scene: string | null }) {
+export default function LivePreview({ initialControl, showBar, scene, returnTo = '/session/drafts' }: { initialControl: boolean; showBar: boolean; scene: string | null; returnTo?: string }) {
     const router = useRouter();
     const [state, setState] = useState<PreviewState>(() => initialState(initialControl, scene));
     const [failNext, setFailNext] = useState(false);
@@ -365,10 +365,10 @@ export default function LivePreview({ initialControl, showBar, scene }: { initia
                 setState((current) => ({ ...current, toasts: current.toasts.filter((item) => item.id !== toastId) }));
                 if (cue) void sendCue(cue);
             },
-            leave: () => router.push('/session/drafts'),
+            leave: () => router.push(returnTo),
             end: () => setState((current) => ({ ...current, ended: true, endedByName: ME.name })),
         }),
-        [moveSong, step, sendCue, router],
+        [moveSong, step, sendCue, router, returnTo],
     );
 
     const model = useMemo<LiveScreenModel>(() => {
@@ -407,10 +407,10 @@ export default function LivePreview({ initialControl, showBar, scene }: { initia
             canCueAll: state.canControl,
             connection: state.connection,
             me: { userId: ME_ID, name: ME.name, role: ME.role, group: cueGroupOf(ME.role) },
-            exitHref: '/session/drafts',
-            contiHref: '/session/drafts',
+            exitHref: returnTo,
+            contiHref: returnTo === '/guide' ? '/dashboard/songs' : returnTo,
         };
-    }, [state, startedAt]);
+    }, [state, startedAt, returnTo]);
 
     /* ───── 위 막대: 상황 흉내 ───── */
 

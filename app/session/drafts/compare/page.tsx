@@ -8,6 +8,7 @@ import type { FinalistId, FinalistView } from '@/components/session/drafts/final
 
 export const metadata: Metadata = {
     title: '예배 중 화면 최종 후보 비교',
+    robots: { index: false, follow: false },
 };
 
 interface ComparePageProps {

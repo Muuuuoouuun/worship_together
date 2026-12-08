@@ -9,7 +9,8 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import Notice from '@/components/ui/Notice';
 import { buildLiveSnapshot, type LiveSnapshotInput } from '@/lib/liveSnapshot';
 import { registerOnlineTeams, syncTeam } from '@/lib/teamDocSync';
-import { subscribeTeamStream } from '@/lib/teamStream';
+import { reconnectTeamStreams, subscribeTeamStream } from '@/lib/teamStream';
+import { contiOrderHref, dashboardHref, songsHref } from '@/lib/routes';
 import type { LiveSessionSummary } from '@/lib/server/liveRepository';
 import { liveSessionHref } from './links';
 import DeviceNotifyToggle from '@/components/app/DeviceNotifyToggle';
@@ -34,13 +35,20 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
     useEffect(() => {
         let active = true;
         const enter = (session: Pick<LiveSessionSummary, 'id'>) => router.replace(liveSessionHref(session.id));
+        const checkActiveSession = async (): Promise<boolean> => {
+            const response = await fetch(`/api/teams/${encodeURIComponent(teamId)}/live`, { cache: 'no-store' });
+            const body = await response.json().catch(() => ({})) as { session?: LiveSessionSummary | null; error?: string };
+            if (!active) return true;
+            if (!response.ok) throw new Error(body.error ?? '팀 예배 정보를 읽지 못했어요.');
+            if (body.session) {
+                enter(body.session);
+                return true;
+            }
+            return false;
+        };
         (async () => {
             try {
-                const response = await fetch(`/api/teams/${encodeURIComponent(teamId)}/live`, { cache: 'no-store' });
-                const body = await response.json().catch(() => ({})) as { session?: LiveSessionSummary | null; error?: string };
-                if (!active) return;
-                if (!response.ok) throw new Error(body.error ?? '팀 예배 정보를 읽지 못했어요.');
-                if (body.session) { enter(body.session); return; }
+                if (await checkActiveSession()) return;
                 if (!canRun) { setPhase({ kind: 'waiting' }); return; }
                 // 다른 팀원이 방금 바꾼 콘티까지 받아 온 뒤 사본을 만듭니다.
                 registerOnlineTeams(teamIds);
@@ -55,9 +63,18 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
         const unsubscribe = subscribeTeamStream(teamId, (event) => {
             if (event.type === 'live.started') enter(event.payload as LiveSessionSummary);
         });
+        const recheckOnResume = () => {
+            if (document.visibilityState !== 'visible') return;
+            reconnectTeamStreams();
+            void checkActiveSession().catch(() => {});
+        };
+        document.addEventListener('visibilitychange', recheckOnResume);
+        window.addEventListener('online', recheckOnResume);
         return () => {
             active = false;
             unsubscribe();
+            document.removeEventListener('visibilitychange', recheckOnResume);
+            window.removeEventListener('online', recheckOnResume);
         };
     }, [teamId, teamIds, setlistId, canRun, router]);
 
@@ -78,12 +95,15 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
     }
 
     const leaderText = useMemo(() => (leaders.length ? `${leaders.slice(0, 2).join(', ')}${leaders.length > 2 ? ` 외 ${leaders.length - 2}명` : ''}` : '인도자'), [leaders]);
+    const homeHref = dashboardHref(teamId);
+    const contiHref = setlistId ? contiOrderHref(setlistId, teamId) : songsHref({ teamId });
+    const allSongsHref = songsHref({ teamId });
 
     return (
         <main className="flex min-h-dvh flex-col bg-background px-4 pb-[max(env(safe-area-inset-bottom),1.25rem)] pt-[max(env(safe-area-inset-top),0.5rem)] text-foreground sm:items-center sm:justify-center sm:py-10">
             <section className="flex w-full max-w-[440px] flex-1 flex-col sm:flex-none sm:rounded-[28px] sm:border sm:border-border sm:bg-card sm:p-8">
                 <div className="flex h-12 items-center">
-                    <Link href="/dashboard" aria-label="홈으로" className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), '-ml-3')}>
+                    <Link href={homeHref} aria-label="홈으로" className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), '-ml-3')}>
                         <ChevronLeft className="size-[22px]" aria-hidden="true" />
                     </Link>
                     <p className="ml-1 truncate text-sm font-medium text-muted-foreground">{teamName}</p>
@@ -109,7 +129,7 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
                         </p>
                         <DeviceNotifyToggle className="mt-6" />
                         <div className="mt-auto grid gap-2 pt-8">
-                            <Link href="/dashboard/songs" className={buttonVariants({ variant: 'outline', size: 'lg' })}>콘티 미리 보기</Link>
+                            <Link href={allSongsHref} className={buttonVariants({ variant: 'outline', size: 'lg' })}>콘티 미리 보기</Link>
                         </div>
                     </div>
                 ) : phase.kind === 'confirm' ? (
@@ -137,7 +157,7 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
                                 <Radio aria-hidden="true" />
                                 예배 시작
                             </Button>
-                            <Link href={setlistId ? `/dashboard/songs?tab=order&setlist=${encodeURIComponent(setlistId)}` : '/dashboard/songs'} className={buttonVariants({ variant: 'ghost', size: 'lg' })}>
+                            <Link href={contiHref} className={buttonVariants({ variant: 'ghost', size: 'lg' })}>
                                 콘티 먼저 고치기
                             </Link>
                         </div>
@@ -147,8 +167,8 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
                         <h1 className="mt-8 text-2xl font-semibold tracking-tight">예배를 열지 못했어요</h1>
                         <Notice tone="error" className="mt-4">{phase.message}</Notice>
                         <div className="mt-auto grid gap-2 pt-8">
-                            <Link href="/dashboard/songs" className={buttonVariants({ size: 'lg' })}>콘티로 가기</Link>
-                            <Link href="/dashboard" className={buttonVariants({ variant: 'ghost', size: 'lg' })}>홈으로</Link>
+                            <Link href={allSongsHref} className={buttonVariants({ size: 'lg' })}>콘티로 가기</Link>
+                            <Link href={homeHref} className={buttonVariants({ variant: 'ghost', size: 'lg' })}>홈으로</Link>
                         </div>
                     </div>
                 )}

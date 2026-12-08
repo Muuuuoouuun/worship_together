@@ -4,6 +4,7 @@ import { getViewer } from '@/lib/server/viewer';
 import { getTeamRepository } from '@/lib/server/teams';
 import AcceptInvitation from '@/components/team/AcceptInvitation';
 import { buttonVariants } from '@/components/ui/button';
+import { dashboardHref, inviteHref, loginHref } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import type { Metadata } from 'next';
 
@@ -24,7 +25,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
                 <h1 className="mt-1 break-words text-2xl font-semibold tracking-tight text-foreground sm:text-[28px] sm:leading-tight">{invite.teamName}</h1>
                 <p className="mt-2 text-sm leading-relaxed text-muted-foreground">예배팀에서 초대했어요. 로그인한 계정으로 참여하고 담당 역할을 함께 확인하세요.</p>
                 <p className="my-6 flex items-center gap-2.5 rounded-2xl bg-muted px-4 py-3 text-sm text-foreground"><CalendarClock size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{new Date(invite.expiresAt).toLocaleDateString('ko-KR')}까지 참여할 수 있습니다.</p>
-                {already ? <Link href="/dashboard" className={cn(buttonVariants({ size: 'lg' }), 'w-full')}>이미 참여한 팀이에요 · 홈으로</Link> : user ? <><p className="mb-3 text-sm text-muted-foreground">{user.name} 님으로 참여합니다.</p><AcceptInvitation token={token} claimable={invite.claimable} userName={user.name} /></> : <Link href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`} className={cn(buttonVariants({ size: 'lg' }), 'w-full')}>로그인하고 참여하기</Link>}
+                {already ? <Link href={dashboardHref(invite.teamId)} className={cn(buttonVariants({ size: 'lg' }), 'w-full')}>이미 참여한 팀이에요 · 홈으로</Link> : user ? <><p className="mb-3 text-sm text-muted-foreground">{user.name} 님으로 참여합니다.</p><AcceptInvitation token={token} claimable={invite.claimable} userName={user.name} /></> : <Link href={loginHref(inviteHref(token))} className={cn(buttonVariants({ size: 'lg' }), 'w-full')}>로그인하고 참여하기</Link>}
             </> : <>
                 <h1 className="text-2xl font-semibold tracking-tight text-foreground">사용할 수 없는 초대입니다</h1>
                 <p className="mb-6 mt-2 text-sm leading-relaxed text-muted-foreground">초대가 만료되었거나 취소되었습니다. 팀 관리자에게 새 링크를 요청해주세요.</p>

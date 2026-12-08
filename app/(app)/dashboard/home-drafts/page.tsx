@@ -11,6 +11,7 @@ import { HOME_DRAFTS, HOME_DRAFT_IDS, type HomeDraftId } from '@/components/dash
 
 export const metadata: Metadata = {
     title: '홈 화면 시안',
+    robots: { index: false, follow: false },
 };
 
 interface HomeDraftsPageProps {

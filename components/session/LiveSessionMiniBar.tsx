@@ -3,12 +3,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Music2, Radio, Users, X } from 'lucide-react';
+import { Music2, Radio, X } from 'lucide-react';
 import { readPrototypeLibrary, LIBRARY_CHANGED_EVENT } from '@/lib/libraryPrototypeStorage';
 import { getTeamSnapshot, parseTeamSnapshot, TEAM_STORAGE_EVENT, TEAM_STORAGE_KEY } from '@/lib/teamPrototype';
-import { DEMO_SESSION_ID, DEMO_TEAM_ID } from '@/lib/constants';
+import { DEMO_TEAM_ID } from '@/lib/constants';
 import { liveHref, useTeamConnection } from '@/components/app/TeamConnection';
 import { liveStartHref } from '@/components/live/links';
+import { localSessionHref } from '@/lib/routes';
 
 /** 바가 그리는 값만 담습니다. 모두 원시값이라 내용이 같으면 이전 상태를 그대로 둡니다. */
 type MiniBarState = {
@@ -149,10 +150,8 @@ export default function LiveSessionMiniBar() {
     const { teamId, teamName, setlistId, title, songCount, isToday } = state;
     // 온라인 팀에 아직 콘티가 없으면 시작할 예배가 없으므로 바를 두지 않습니다 (빈 자리를 예시 제목으로 채우지 않음).
     if (connection && !setlistId) return null;
-    const query = setlistId ? `?setlist=${encodeURIComponent(setlistId)}&team=${encodeURIComponent(teamId)}` : '';
     // 온라인 팀은 서버 예배(팀원 모두 함께), 그 밖에는 이 기기의 예배 화면
-    const sessionHref = connection ? liveStartHref(connection.teamId, setlistId) : `/session/${DEMO_SESSION_ID}${query}`;
-    const teamSessionHref = connection ? sessionHref : `/session/${DEMO_SESSION_ID}/team${query}`;
+    const sessionHref = connection ? liveStartHref(connection.teamId, setlistId) : localSessionHref({ setlistId, teamId });
     const startLabel = connection ? (connection.canRun ? '예배 시작' : '예배 대기') : '무대 모드';
 
     return (
@@ -185,16 +184,6 @@ export default function LiveSessionMiniBar() {
 
                 {/* 액션 버튼 */}
                 <div className="flex shrink-0 items-center gap-1.5">
-                    {connection ? null : (
-                        <Link
-                            href={teamSessionHref}
-                            className="hidden h-9 items-center gap-1 whitespace-nowrap rounded-full border border-border px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted sm:inline-flex"
-                            title="팀원 화면으로 입장"
-                        >
-                            <Users size={13} className="text-muted-foreground" aria-hidden="true" />
-                            <span>팀뷰</span>
-                        </Link>
-                    )}
                     <Link
                         href={sessionHref}
                         className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90"

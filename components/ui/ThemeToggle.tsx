@@ -1,6 +1,7 @@
 "use client";
 
 import { Moon, Sun } from 'lucide-react';
+import { syncBrowserThemeColor } from '@/lib/themeColor';
 
 type ThemePreference = 'light' | 'dark';
 
@@ -11,6 +12,7 @@ function applyTheme(theme: ThemePreference) {
 
     root.classList.toggle('dark', theme === 'dark');
     root.style.colorScheme = theme;
+    syncBrowserThemeColor(theme);
     try {
         window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
