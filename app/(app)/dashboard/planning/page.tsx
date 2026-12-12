@@ -22,6 +22,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: Pro
                 teams={teams}
                 userId={user?.id}
                 initialTeamId={viewer?.team?.id ?? value('team', 200)}
+                requestedTeamId={value('team', 200)}
                 initialTab={value('tab', 20)}
                 initialSetlist={title ? { id: value('setlistId', 200) ?? '', title } : undefined}
             />

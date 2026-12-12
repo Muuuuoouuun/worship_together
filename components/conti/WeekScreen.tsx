@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Bell, ChevronRight, ListMusic, MapPin, MessageCircle, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { buttonVariants } from '@/components/ui/button';
 import {
     SETLIST_STATUS,
     commentsOf,
@@ -24,6 +25,7 @@ import { useConti } from './context';
 import { EVENT_KIND } from './planningUi';
 import { AddButton, Avatar, AvatarStack, Eyebrow, KeyText, RoundIconButton, SampleChip, ScreenTitle, SectionTitle, TONE_BLOCK, TONE_DOT, TONE_ICON, body, ink, line, selected, sub, todayText, STATUS, dashed, divide, ringCard } from './ui';
 import { NoticeAvatar } from './AlertsScreen';
+import DeadlineCard from './DeadlineCard';
 
 export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) => void; openOrder: (id: string) => void }) {
     const { today, setlists, thisWeekId, editor, planning } = useConti();
@@ -40,6 +42,8 @@ export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) =
     const dayName = (date: string) => (weekday(date) === '일' ? '주일' : `${weekday(date)}요일`);
     const manageHref = planning.planningHref.includes('?') ? `${planning.planningHref}&tab=schedule` : `${planning.planningHref}?tab=schedule`;
     const openRequests = planning.requests.filter((request) => !request.done);
+    // 이번 주 콘티(또는 다가오는 주일 예배)의 콘티 마감
+    const deadline = (setlist && planning.deadlines.find((item) => item.setlistId === setlist.id)) || planning.deadlines.find((item) => item.serviceDate === anchor) || planning.deadlines[0] || null;
 
     return (
         <div className="space-y-7">
@@ -159,12 +163,14 @@ export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) =
                 )}
             </section>
 
+            <DeadlineCard deadline={deadline} openOrder={openOrder} />
+
             <section aria-label="팀 소식" className="space-y-1">
                 <SectionTitle
                     title="팀 소식"
                     badge={sample}
                     meta={unread > 0 ? `새 소식 ${unread}` : undefined}
-                    action={<button type="button" onClick={() => go('alerts')} className={cn('text-xs font-medium underline-offset-2 hover:underline', body)}>모두 보기</button>}
+                    action={<SectionAction onClick={() => go('alerts')} label="팀 소식 모두 보기">모두 보기</SectionAction>}
                 />
                 <ul>
                     {planning.notices.slice(0, 3).map((notice) => (
@@ -189,7 +195,7 @@ export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) =
                     title={`${dayName(day)} 일정`}
                     badge={sample}
                     meta={`${monthOf(day)}/${dayOf(day)}`}
-                    action={<button type="button" onClick={() => go('team')} className={cn('text-xs font-medium underline-offset-2 hover:underline', body)}>팀 배치</button>}
+                    action={<SectionAction onClick={() => go('team')} label="이 날 팀 배치 보기">팀 배치</SectionAction>}
                 />
                 <ul className={divide}>
                     {events.map((event) => {
@@ -239,5 +245,15 @@ export default function WeekScreen({ go, openOrder }: { go: (screen: ScreenId) =
                 <ChevronRight size={16} className={sub} aria-hidden="true" />
             </button>
         </div>
+    );
+}
+
+/** 섹션 제목 오른쪽 이동 버튼. 글자만 있는 16px 링크 대신 32px 높이 터치 영역(WCAG 2.5.8)을 줍니다. */
+function SectionAction({ onClick, label, children }: { onClick: () => void; label: string; children: ReactNode }) {
+    return (
+        <button type="button" onClick={onClick} aria-label={label} className={cn(buttonVariants({ variant: 'ghost', size: 'xs' }), '-mr-2 shrink-0 gap-0.5 font-medium text-foreground/75 hover:bg-foreground/5 hover:text-foreground max-lg:hit-44')}>
+            {children}
+            <ChevronRight size={14} aria-hidden="true" />
+        </button>
     );
 }

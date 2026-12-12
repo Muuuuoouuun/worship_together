@@ -1,12 +1,63 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { ChevronRight, Layers, Sparkles, X, Check, Eye } from 'lucide-react';
 import { readSongForm, saveSongForm, SONG_FORM_CHANGED_EVENT } from '@/lib/songFormStorage';
 import { type SongForm } from '@/lib/songForm';
 
 export type SongFormOverlayDisplayMode = 'first_page_only' | 'all_pages' | 'hidden';
 
+/** 무대에서는 예배 진행판의 순서만 읽습니다. 반복되는 후렴도 인덱스로 구분합니다. */
+export function LiveSongFormStrip({
+    sections, currentIndex, page, displayMode, canControl, onSelect,
+}: {
+    sections: readonly string[];
+    currentIndex: number;
+    page: number;
+    displayMode: SongFormOverlayDisplayMode;
+    canControl: boolean;
+    onSelect?: (index: number) => void;
+}) {
+    const list = useRef<HTMLOListElement>(null);
+    const visible = sections.length > 0 && (displayMode === 'all_pages' || (displayMode === 'first_page_only' && page === 1));
+    useEffect(() => {
+        const row = list.current;
+        const item = row?.children[currentIndex];
+        if (!row || !(item instanceof HTMLElement)) return;
+        // 악보나 바깥 화면을 움직이지 않고 현재 구간만 가로로 따라갑니다.
+        if (item.offsetLeft < row.scrollLeft || item.offsetLeft + item.offsetWidth > row.scrollLeft + row.clientWidth) {
+            row.scrollLeft = item.offsetLeft - (row.clientWidth - item.offsetWidth) / 2;
+        }
+    }, [visible, currentIndex, sections]);
+    if (!visible) return null;
+
+    return (
+        <div className="mb-1 flex min-w-0 shrink-0 items-center gap-2 px-1 text-xs">
+            <span className="shrink-0 font-semibold text-muted-foreground">송폼</span>
+            <ol ref={list} aria-label="악보 송폼" className="relative flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 no-scrollbar">
+                {sections.map((label, index) => {
+                    const active = index === currentIndex;
+                    const style = `max-w-48 truncate rounded-md px-2 py-1.5 ${active ? 'bg-brand font-bold text-brand-foreground' : 'text-foreground'}`;
+                    return (
+                        <li key={index} className="flex shrink-0 items-center gap-1" aria-current={active ? 'step' : undefined}>
+                            {index > 0 && <ChevronRight aria-hidden="true" size={12} className="text-muted-foreground" />}
+                            {canControl && onSelect ? (
+                                <button type="button" className={`min-h-10 hover:underline ${style}`} title={label}
+                                    aria-label={`${index + 1}. ${label} 구간으로 이동`} onClick={() => onSelect(index)}>
+                                    {label}
+                                </button>
+                            ) : (
+                                <span className={style} title={label}>{label}</span>
+                            )}
+                        </li>
+                    );
+                })}
+            </ol>
+        </div>
+    );
+}
+
+/** 악보 필기 편집 화면에서만 사용하는 송폼 작성 도구입니다. */
 export interface SongFormScoreOverlayProps {
     teamId: string;
     songId: string;
@@ -143,7 +194,7 @@ export default function SongFormScoreOverlay({
                             <button
                                 type="button"
                                 onClick={handleCreateDefaultSongForm}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-brand/20 hover:bg-brand/30 text-brand text-[10px] font-bold transition"
+                                className="inline-flex min-h-10 items-center gap-1 px-3 rounded-md bg-brand/20 hover:bg-brand/30 text-brand text-[11px] font-bold transition"
                                 title="표준 송폼(Intro-V-C-B-O) 저장"
                             >
                                 <Sparkles size={10} />
@@ -228,8 +279,9 @@ export default function SongFormScoreOverlay({
                             <button
                                 type="button"
                                 onClick={() => onDisplayModeChange('hidden')}
-                                className="text-foreground/40 hover:text-foreground p-0.5 rounded transition"
+                                className="inline-flex size-10 items-center justify-center text-foreground/40 hover:text-foreground rounded transition"
                                 title="송폼 오버레이 닫기"
+                                aria-label="송폼 오버레이 닫기"
                             >
                                 <X size={12} />
                             </button>

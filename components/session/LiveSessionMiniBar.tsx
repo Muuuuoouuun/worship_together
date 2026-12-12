@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Music2, Radio, Users, X } from 'lucide-react';
-import { readPrototypeLibrary, LIBRARY_CHANGED_EVENT } from '@/lib/libraryPrototypeStorage';
+import { libraryStorageKey, readPrototypeLibrary, LIBRARY_CHANGED_EVENT } from '@/lib/libraryPrototypeStorage';
 import { getTeamSnapshot, parseTeamSnapshot, TEAM_STORAGE_EVENT, TEAM_STORAGE_KEY } from '@/lib/teamPrototype';
 import { DEMO_SESSION_ID, DEMO_TEAM_ID } from '@/lib/constants';
 import { liveHref, useTeamConnection } from '@/components/app/TeamConnection';
@@ -89,7 +89,8 @@ export default function LiveSessionMiniBar() {
         };
         // 다른 탭이 악보·무대 설정 같은 관련 없는 키를 바꿀 때는 다시 읽지 않습니다.
         const onStorage = (event: StorageEvent) => {
-            if (event.key === null || event.key === TEAM_STORAGE_KEY || event.key.startsWith(LIBRARY_KEY_PREFIX)) refresh();
+            if (event.key === null || event.key === TEAM_STORAGE_KEY || event.key.startsWith(LIBRARY_KEY_PREFIX) ||
+                (onlineTeamId && event.key === libraryStorageKey(onlineTeamId))) refresh();
         };
 
         queueMicrotask(refresh);
@@ -117,6 +118,7 @@ export default function LiveSessionMiniBar() {
         return (
             <aside
                 aria-label="진행 중인 예배"
+                data-live-service=""
                 className="fixed z-40 animate-in fade-in slide-in-from-bottom-3 duration-200 bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] inset-x-3 sm:inset-x-6 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:w-[28rem]"
             >
                 <div className="flex items-center gap-3 rounded-3xl bg-brand p-2.5 text-brand-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-none">
@@ -130,13 +132,13 @@ export default function LiveSessionMiniBar() {
                             <span className="block truncate text-sm font-semibold">{live.currentSongTitle ? `지금 「${live.currentSongTitle}」` : live.title}</span>
                         </span>
                     </Link>
-                    <Link href={liveHref(live.id)} className="inline-flex h-9 shrink-0 items-center rounded-full bg-brand-foreground px-4 text-xs font-semibold text-brand transition-opacity hover:opacity-90">
+                    <Link href={liveHref(live.id)} className="inline-flex h-9 shrink-0 items-center rounded-full bg-brand-foreground px-4 text-xs font-semibold text-brand transition-opacity hover:opacity-90 max-lg:hit-44">
                         입장
                     </Link>
                     <button
                         type="button"
                         onClick={() => setDismissed(dismissKey)}
-                        className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-brand-foreground/75 transition-colors hover:bg-brand-foreground/15 hover:text-brand-foreground"
+                        className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-brand-foreground/75 transition-colors hover:bg-brand-foreground/15 hover:text-brand-foreground max-lg:hit-44"
                         aria-label="진행 중인 예배 바 닫기"
                     >
                         <X size={15} />
@@ -146,6 +148,8 @@ export default function LiveSessionMiniBar() {
         );
     }
 
+    // 나눔·케어 등에서는 글쓰기를 가리지 않습니다. 진행 중인 예배는 위에서 계속 안내합니다.
+    if (!pathname?.startsWith('/dashboard/')) return null;
     const { teamId, teamName, setlistId, title, songCount, isToday } = state;
     // 온라인 팀에 아직 콘티가 없으면 시작할 예배가 없으므로 바를 두지 않습니다 (빈 자리를 예시 제목으로 채우지 않음).
     if (connection && !setlistId) return null;
@@ -158,6 +162,7 @@ export default function LiveSessionMiniBar() {
     return (
         <aside
             aria-label="라이브 예배 빠른 실행 바"
+            data-upcoming-service=""
             className="fixed z-40 animate-in fade-in slide-in-from-bottom-3 duration-200 bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] inset-x-3 sm:inset-x-6 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:w-[28rem]"
         >
             <div className="flex items-center gap-3 rounded-3xl border border-border bg-card p-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.06)] dark:shadow-none">
@@ -188,7 +193,7 @@ export default function LiveSessionMiniBar() {
                     {connection ? null : (
                         <Link
                             href={teamSessionHref}
-                            className="hidden h-9 items-center gap-1 whitespace-nowrap rounded-full border border-border px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted sm:inline-flex"
+                            className="hidden h-9 items-center gap-1 whitespace-nowrap rounded-full border border-border px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted max-lg:hit-44 sm:inline-flex"
                             title="팀원 화면으로 입장"
                         >
                             <Users size={13} className="text-muted-foreground" aria-hidden="true" />
@@ -197,7 +202,7 @@ export default function LiveSessionMiniBar() {
                     )}
                     <Link
                         href={sessionHref}
-                        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+                        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 max-lg:hit-44"
                     >
                         <Radio size={13} aria-hidden="true" />
                         <span>{startLabel}</span>
@@ -205,7 +210,7 @@ export default function LiveSessionMiniBar() {
                     <button
                         type="button"
                         onClick={() => setDismissed(dismissKey)}
-                        className="inline-flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        className="inline-flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-lg:hit-44"
                         aria-label="미니 플레이어 닫기"
                     >
                         <X size={15} />

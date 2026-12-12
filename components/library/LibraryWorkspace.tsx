@@ -16,6 +16,8 @@ import {
     type PrototypeLibrary,
 } from '@/lib/libraryPrototypeStorage';
 import { readSongForm } from '@/lib/songFormStorage';
+import { SETLIST_DETAILS_CHANGED_EVENT, readSetlistDetails, saveSetlistDetails, type SetlistDetailMetadata } from '@/lib/setlistDetailsStorage';
+import { nextWorshipWeek, worshipDateFromInput } from '@/lib/worshipDate';
 import { buttonVariants } from '@/components/ui/button';
 import PageTabs, { type PageTab } from '@/components/ui/PageTabs';
 import { STATUS } from '@/components/ui/status';
@@ -42,7 +44,7 @@ import SetlistComposer from './SetlistComposer';
 import SongBpmPresetManager from './SongBpmPresetManager';
 import SongFormEditor from './SongFormEditor';
 import SetlistShareButton from './SetlistShareButton';
-import SetlistTimeline from './SetlistTimeline';
+import SetlistTimeline, { SetlistSongKey } from './SetlistTimeline';
 import SongUsageInsights from './SongUsageInsights';
 import { duplicateSetlistFromTemplate, deleteSong, deleteSetlist } from '@/actions/libraryActions';
 
@@ -60,6 +62,7 @@ export default function LibraryWorkspace({
     hasBackend,
     online = false,
     canEdit = true,
+    canManageSchedule = true,
 }: {
     initialSongs: LibrarySong[];
     initialSetlists: SetlistWithSongs[];
@@ -69,6 +72,7 @@ export default function LibraryWorkspace({
     online?: boolean;
     /** 팀 권한의 '콘티 · 곡 편집' (false 면 보기만) */
     canEdit?: boolean;
+    canManageSchedule?: boolean;
 }) {
     const [library, setLibrary] = useState<PrototypeLibrary>(() => ({
         version: 1,
@@ -85,20 +89,23 @@ export default function LibraryWorkspace({
         })),
     }));
     const [ready, setReady] = useState(false);
+    const [overridesBySetlist, setOverridesBySetlist] = useState(() => new Map<string, SetlistDetailMetadata['overrides']>());
     const [message, setMessage] = useState('');
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<LibraryTab>('catalog');
 
     useEffect(() => {
-        function refresh() {
-            if (hasBackend) {
-                setReady(true);
-                return;
-            }
+        function refresh(event?: Event) {
+            if (event instanceof CustomEvent && event.detail?.teamId && event.detail.teamId !== teamId) return;
             try {
-                const saved = readPrototypeLibrary(teamId);
+                const saved = hasBackend ? null : readPrototypeLibrary(teamId);
                 if (saved) setLibrary(saved);
+                // 연주 키는 곡 보관함과 별도로 콘티마다 저장되고 동기화됩니다.
+                setOverridesBySetlist(new Map((saved?.setlists ?? initialSetlists).map(setlist => {
+                    const details = readSetlistDetails(teamId, setlist.id, { title: setlist.title, createdAt: setlist.created_at });
+                    return [setlist.id, details?.overrides ?? {}] as const;
+                })));
                 setReady(true);
             } catch (error) {
                 setMessage(error instanceof Error ? error.message : '저장 데이터를 읽지 못했습니다.');
@@ -107,20 +114,24 @@ export default function LibraryWorkspace({
         refresh();
         window.addEventListener('storage', refresh);
         window.addEventListener(LIBRARY_CHANGED_EVENT, refresh);
+        window.addEventListener(SETLIST_DETAILS_CHANGED_EVENT, refresh);
         return () => {
             window.removeEventListener('storage', refresh);
             window.removeEventListener(LIBRARY_CHANGED_EVENT, refresh);
+            window.removeEventListener(SETLIST_DETAILS_CHANGED_EVENT, refresh);
         };
-    }, [hasBackend, teamId]);
+    }, [hasBackend, initialSetlists, teamId]);
 
     function persist(change: (current: PrototypeLibrary) => PrototypeLibrary, success: string) {
         try {
             const next = change(readPrototypeLibrary(teamId) ?? library);
             savePrototypeLibrary(teamId, next);
             setLibrary(next);
-            setMessage(success + ' 브라우저에 저장했습니다.');
+            setMessage(success + (online ? ' 연결되면 팀과 자동으로 동기화합니다.' : ' 이 브라우저에서만 볼 수 있어요.'));
+            return true;
         } catch (error) {
             setMessage(error instanceof Error ? error.message : '저장에 실패했습니다.');
+            return false;
         }
     }
 
@@ -153,7 +164,7 @@ export default function LibraryWorkspace({
                 updated_at: now,
             };
             return { ...current, songs: [song, ...current.songs] };
-        }, '새 찬양곡을');
+        }, '새 찬양곡을 저장했습니다.');
     }
 
     function removeSong(id: string) {
@@ -165,13 +176,13 @@ export default function LibraryWorkspace({
                 ...sl,
                 song_order: sl.song_order.filter((songId) => songId !== id),
             })),
-        }), '찬양곡을');
+        }), '찬양곡을 삭제했습니다.');
     }
 
     function addSetlist(data: FormData) {
-        persist((current) => {
+        return persist((current) => {
             const title = String(data.get('title') ?? '').trim();
-            const date = new Date(String(data.get('worshipDate') ?? ''));
+            const date = worshipDateFromInput(String(data.get('worshipDate') ?? ''));
             const ids = data.getAll('songIds').map(String);
             if (!title || Number.isNaN(date.getTime()) || !ids.length || ids.some((id) => !current.songs.some((song) => song.id === id))) {
                 throw new Error('예배 제목, 일시, 곡 순서를 확인해주세요.');
@@ -195,7 +206,7 @@ export default function LibraryWorkspace({
                     ...current.setlists,
                 ],
             };
-        }, '콘티를');
+        }, '콘티를 저장했습니다.');
     }
 
     function removeSetlist(id: string) {
@@ -203,7 +214,7 @@ export default function LibraryWorkspace({
         persist((current) => ({
             ...current,
             setlists: current.setlists.filter((sl) => sl.id !== id),
-        }), '콘티를');
+        }), '콘티를 삭제했습니다.');
     }
 
     function updateBpm(data: FormData) {
@@ -216,23 +227,24 @@ export default function LibraryWorkspace({
                         : song
                 ),
             }),
-            'BPM 프리셋을'
+            'BPM 프리셋을 저장했습니다.'
         );
     }
 
     function duplicate(id: string) {
-        persist((current) => {
+        const newId = createClientId();
+        const saved = persist((current) => {
             const original = current.setlists.find((setlist) => setlist.id === id);
             if (!original) throw new Error('복제할 콘티를 찾지 못했습니다.');
-            const date = new Date(original.worship_date);
-            date.setDate(date.getDate() + 7);
+            const date = nextWorshipWeek(original.worship_date);
+            if (!Number.isFinite(date.getTime())) throw new Error('기존 콘티의 예배 일시를 확인해 주세요.');
             const now = new Date().toISOString();
             return {
                 ...current,
                 setlists: [
                     {
                         ...original,
-                        id: createClientId(),
+                        id: newId,
                         title: `${original.title} (복제)`,
                         worship_date: date.toISOString(),
                         created_at: now,
@@ -241,7 +253,24 @@ export default function LibraryWorkspace({
                     ...current.setlists,
                 ],
             };
-        }, '다음 주 콘티를');
+        }, '다음 주 콘티를 복제했습니다.');
+        if (saved) {
+            const detail = readSetlistDetails(teamId, id);
+            if (detail) saveSetlistDetails(teamId, newId, detail.overrides);
+        }
+    }
+
+    function duplicateControl(id: string) {
+        if (!canEdit) return null;
+        const label = <><Copy size={13} aria-hidden="true" />다음 주 복제</>;
+        const style = buttonVariants({ variant: 'outline', size: 'xs' });
+        return hasBackend ? (
+            <form action={duplicateSetlistFromTemplate}>
+                <input type="hidden" name="setlistId" value={id} />
+                <input type="hidden" name="teamId" value={teamId} />
+                <button type="submit" className={style}>{label}</button>
+            </form>
+        ) : <button type="button" className={style} onClick={() => duplicate(id)}>{label}</button>;
     }
 
     const songs = hasBackend ? initialSongs : library.songs;
@@ -270,7 +299,6 @@ export default function LibraryWorkspace({
                     ordered,
                     dateLabel,
                     shareText: [setlist.title, dateLabel, ...ordered.map((song, i) => `${i + 1}. ${song?.title ?? '알 수 없는 곡'}`)].join('\n'),
-                    titles: ordered.map((song) => song?.title).filter(Boolean).join('||'),
                 };
             }),
         [setlists, songById],
@@ -304,7 +332,7 @@ export default function LibraryWorkspace({
             {/* 저장 위치 · 개수 */}
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span className={cn('size-1.5 rounded-full', hasBackend ? STATUS.ok.dot : STATUS.idle.dot)} aria-hidden="true" />
+                    <span className={cn('size-1.5 rounded-full', hasBackend || online ? STATUS.ok.dot : STATUS.idle.dot)} aria-hidden="true" />
                     {online ? '팀원 모두와 함께 저장' : hasBackend ? '서버 연결됨' : '브라우저 로컬 저장'}
                     {online && !canEdit ? <><span aria-hidden="true">·</span>보기 전용</> : null}
                     <span aria-hidden="true">·</span>
@@ -319,7 +347,7 @@ export default function LibraryWorkspace({
 
             <PageTabs label="곡 보관함 화면" tabs={tabs} value={activeTab} onChange={setActiveTab} />
 
-            {activeTab === 'timeline' && <SetlistTimeline setlists={setlistsWithSongs} />}
+            {activeTab === 'timeline' && <SetlistTimeline setlists={setlistsWithSongs} overridesBySetlist={overridesBySetlist} duplicateControl={duplicateControl} />}
 
             {activeTab === 'insights' && <SongUsageInsights setlists={setlistsWithSongs} songs={songs} />}
 
@@ -396,7 +424,7 @@ export default function LibraryWorkspace({
                                                 악보 준비 · 표시
                                             </Link>
                                             {canEdit ? (
-                                                <SongFormEditor key={song.id} songId={song.id} teamId={teamId} initialForm={readSongForm(song.id, teamId)} />
+                                                <SongFormEditor key={song.id} songId={song.id} teamId={teamId} online={online} initialForm={readSongForm(song.id, teamId)} />
                                             ) : (
                                                 <p className="text-sm text-muted-foreground">
                                                     {readSongForm(song.id, teamId)?.sections.map((section) => section.label).join(' → ') || '송폼이 아직 없어요.'}
@@ -433,7 +461,7 @@ export default function LibraryWorkspace({
                         </div>
 
                         <ul className="divide-y divide-border/70">
-                            {setlistRows.map(({ setlist, ids, ordered, dateLabel, shareText, titles }) => (
+                            {setlistRows.map(({ setlist, ids, ordered, dateLabel, shareText }) => (
                                 <li key={setlist.id} className="py-5 first:pt-1">
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="min-w-0">
@@ -452,7 +480,7 @@ export default function LibraryWorkspace({
                                             <li key={`${ids[i]}-${i}`} className="flex items-center gap-3">
                                                 <span className="w-3 tabular-nums text-muted-foreground">{i + 1}</span>
                                                 <span className="min-w-0 flex-1 truncate text-foreground">{song?.title ?? '곡을 찾을 수 없습니다.'}</span>
-                                                {song?.original_key && <span className="shrink-0 text-xs text-muted-foreground">Key {song.original_key}</span>}
+                                                {song && <SetlistSongKey song={song} overrides={overridesBySetlist.get(setlist.id)} />}
                                             </li>
                                         ))}
                                     </ol>
@@ -470,14 +498,14 @@ export default function LibraryWorkspace({
                                                 팀원 화면
                                             </Link>
                                         )}
-                                        <Link
+                                        {canManageSchedule && !hasBackend && <Link
                                             className={buttonVariants({ variant: 'outline', size: 'xs' })}
-                                            href={`/dashboard/planning?team=${encodeURIComponent(teamId)}&tab=schedule&linkSetlistId=${encodeURIComponent(setlist.id)}&linkSetlistTitle=${encodeURIComponent(setlist.title)}&linkSetlistSongs=${encodeURIComponent(titles)}`}
+                                            href={`/dashboard/planning?team=${encodeURIComponent(teamId)}&tab=schedule&linkSetlistId=${encodeURIComponent(setlist.id)}`}
                                             title="이 콘티를 예배 일정에 연결하고 당번에게 알림 보내기"
                                         >
                                             <Bell size={13} aria-hidden="true" />
                                             일정 연결 & 당번 알림
-                                        </Link>
+                                        </Link>}
                                         <Link
                                             className={buttonVariants({ variant: 'outline', size: 'xs' })}
                                             href={`/dashboard/planning?team=${encodeURIComponent(teamId)}&tab=requests&setlistId=${encodeURIComponent(setlist.id)}&setlistTitle=${encodeURIComponent(setlist.title)}`}
@@ -486,21 +514,7 @@ export default function LibraryWorkspace({
                                             질문·요청
                                         </Link>
                                         <SetlistShareButton shareText={shareText} />
-                                        {!canEdit ? null : hasBackend ? (
-                                            <form action={duplicateSetlistFromTemplate}>
-                                                <input type="hidden" name="setlistId" value={setlist.id} />
-                                                <input type="hidden" name="teamId" value={teamId} />
-                                                <button className={buttonVariants({ variant: 'outline', size: 'xs' })}>
-                                                    <Copy size={13} aria-hidden="true" />
-                                                    다음 주 복제
-                                                </button>
-                                            </form>
-                                        ) : (
-                                            <button type="button" className={buttonVariants({ variant: 'outline', size: 'xs' })} onClick={() => duplicate(setlist.id)}>
-                                                <Copy size={13} aria-hidden="true" />
-                                                다음 주 복제
-                                            </button>
-                                        )}
+                                        {duplicateControl(setlist.id)}
                                         {!canEdit ? null : hasBackend ? (
                                             <form
                                                 action={deleteSetlist}

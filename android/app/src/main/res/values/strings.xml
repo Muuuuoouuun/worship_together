@@ -2,6 +2,9 @@
 <resources>
     <string name="app_name">Worship Together</string>
     <string name="title_activity_main">Worship Together</string>
-    <string name="package_name">com.worshiptogether.app</string>
-    <string name="custom_url_scheme">com.worshiptogether.app</string>
+    <string name="connection_failed">서버에 연결할 수 없어요</string>
+    <string name="connection_help">네트워크와 서버 상태를 확인한 뒤 다시 연결해 주세요.</string>
+    <string name="usb_connection_help">PC에서 서버를 실행하고 USB를 연결한 뒤 아래 명령을 입력해 주세요.\n\nadb reverse tcp:4000 tcp:4000</string>
+    <string name="connection_retry">다시 연결</string>
+    <string name="close_app">앱 닫기</string>
 </resources>

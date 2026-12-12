@@ -1,4 +1,5 @@
 import type { WorshipRole } from '@/types/team';
+import type { LiveCueRecord, LiveSessionDetail } from '@/lib/server/liveRepository';
 
 /*
  * 예배 중 화면(실시간 세션)이 그리는 데이터. 서버 세션(useLiveSession)이 이 모양을 만들고,
@@ -179,6 +180,8 @@ export interface LiveScreenModel {
     exitHref: string;
     /** 콘티 화면 링크 */
     contiHref: string;
+    /** 팀 예배에서만 제공하는 예배 후 나눔 링크 */
+    communityHref?: string;
 }
 
 export interface LiveScreenHandlers {
@@ -190,11 +193,34 @@ export interface LiveScreenHandlers {
     setBpm: (bpm: number) => void;
     /** 성공하면 true. 실패하면 화면이 '다시 시도' 알림을 받습니다 */
     sendCue: (cue: CueDefinition) => Promise<boolean>;
-    ack: (toastId: string) => void;
+    /** 알림이 닫힌 뒤에도 같은 큐 항목을 확인할 수 있습니다. */
+    ack: (entryId: string) => void;
     dismiss: (toastId: string) => void;
     action: (toastId: string) => void;
     /** 나가기 (입장 기록을 지우고 exitHref 로) */
     leave: () => void;
     /** 예배 마치기 — canControl 일 때만 */
     end: () => void;
+}
+
+export function canAckCue(cue: Pick<LiveCueEntry, 'fromMe' | 'forMe' | 'ackedByMe'>) {
+    return cue.forMe && !cue.fromMe && !cue.ackedByMe;
+}
+
+/** HTTP 응답과 팀 소식 중 어느 쪽이 먼저 와도 같은 확인은 한 번만 더합니다. */
+export function withCueAck(detail: LiveSessionDetail, cueId: string, ack: LiveCueRecord['acks'][number]): LiveSessionDetail {
+    const cue = detail.cues.find(item => item.id === cueId);
+    if (!cue?.recipients.includes(ack.userId) || cue.acks.some(item => item.userId === ack.userId)) return detail;
+    return {
+        ...detail,
+        cues: detail.cues.map(item => item === cue ? { ...item, acks: [...item.acks, ack] } : item),
+    };
+}
+
+/**
+ * 다시 받은 세션 정보를 지금 화면에 합칩니다. 스트림으로 이미 더 새로운 진행(state.version)을 받았다면
+ * 늦게 도착한 응답이 그것을 되돌리지 못하게 진행 상태만 지금 것을 두고, 접속자 · 큐 등 나머지는 응답을 따릅니다.
+ */
+export function mergeLiveDetail(current: LiveSessionDetail, incoming: LiveSessionDetail): LiveSessionDetail {
+    return current.state.version > incoming.state.version ? { ...incoming, state: current.state } : incoming;
 }

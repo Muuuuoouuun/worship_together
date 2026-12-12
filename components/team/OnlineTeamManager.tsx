@@ -423,7 +423,7 @@ export default function OnlineTeamManager({
 
                         {/* 초대 링크 섹션 */}
                         <section aria-labelledby={`${sectionId}-invite`} className={cn('min-w-0 xl:col-start-2', isOwner ? 'xl:row-start-2' : 'xl:row-start-1')}>
-                            <h2 id={`${sectionId}-invite`} className={sectionTitle}>카카오톡 · 링크로 초대</h2>
+                            <h2 id={`${sectionId}-invite`} className={sectionTitle}>코드 · 링크로 초대</h2>
                             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                                 링크를 열거나, 앱의 &lsquo;초대 코드로 참여&rsquo;에 8자리 코드를 입력하면 참여해요.
                             </p>
@@ -476,7 +476,7 @@ export default function OnlineTeamManager({
                                         <span className="font-normal tabular-nums text-muted-foreground">{team.members.length}명</span>
                                     </h2>
                                     <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                                        각 팀원의 예배 담당 역할을 설정하고 관리 권한을 지정할 수 있습니다.
+                                        여기서 지정한 기본 역할에 따라 예배 중 파트별 큐를 받아요. 일정별 배정은 기본 역할을 바꾸지 않아요.
                                     </p>
                                 </div>
                                 <Button variant="ghost" size="sm" className="-mr-2 shrink-0 text-muted-foreground" disabled={pending} onClick={() => router.refresh()}>

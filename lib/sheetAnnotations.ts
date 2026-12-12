@@ -1,5 +1,6 @@
 import { isValidSongFormSections, layoutSectionMarker, layoutSongFormMarkup, SONG_FORM_MAX_ANCHOR_X } from './songFormMarkup';
-import { markTeamDocDirty, sheetDocKey } from './teamDocSync';
+import { currentOnlineActor, prepareTeamDocPublish, sheetDocKey } from './teamDocSync';
+import { sheetSongStorageId, sheetStoragePrefix } from './sheetStorage';
 import { isLeadSheetKey, LEAD_SHEETS, SAMPLE_LEAD_SHEET, transposeLeadSheet, type LeadSheetKey } from './leadSheet';
 import { renderLeadSheetPages } from './leadSheetRender';
 import { isChartSettings, type ChartSettings } from './chordChart';
@@ -76,7 +77,29 @@ export const WORSHIP_STAMP_GROUPS: ReadonlyArray<{ name: string; stamps: readonl
 ];
 export const WORSHIP_STAMP_PRESETS: readonly string[] = WORSHIP_STAMP_GROUPS.flatMap((group) => group.stamps);
 
-export const sheetKey = (teamId: string, songId: string, shared = false) => `${teamId}:${songId}:${shared ? 'published' : 'draft'}`;
+export function sheetKey(teamId: string, songId: string, shared = false, actor: string | null = null): string {
+    const id = sheetSongStorageId(teamId, songId, actor);
+    if (!id) throw new Error('악보를 열려면 팀 계정을 확인해 주세요.');
+    return `${id}:${shared ? 'published' : 'draft'}`;
+}
+
+/** 이전 온라인 키를 현재 계정으로 간주하지 않는다. 기기 팀의 곡 번호는 구분자를 포함할 수 있다. */
+function sheetAddress(key: string) {
+    const parts = key.split(':');
+    const kind = parts.pop();
+    if (kind !== 'published' && kind !== 'draft') return null;
+    if (parts[0] === 'v2') {
+        if (parts.length !== 4) return null;
+        try {
+            const [, actor, teamId, songId] = parts.map(decodeURIComponent);
+            if (actor && teamId && songId) return { actor, teamId, songId, kind };
+        } catch { /* 잘못된 키는 열지 않는다. */ }
+        return null;
+    }
+    const teamId = parts.shift();
+    const songId = parts.join(':');
+    return teamId && songId && sheetStoragePrefix(teamId, null) ? { actor: null, teamId, songId, kind } : null;
+}
 
 /**
  * v2 keeps page images in their own store, so saving a stroke writes the marks (a few KB) instead of
@@ -141,6 +164,8 @@ const newImageId = () =>
     typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export async function readSheet(key: string): Promise<SheetDocument | null> {
+    const address = sheetAddress(key);
+    if (!address || currentOnlineActor(address.teamId) !== address.actor) return null;
     const db = await openSheetDatabase();
     try {
         const { stored, images } = await new Promise<{ stored: StoredSheetDocument | undefined; images: Map<string, string> }>((resolve, reject) => {
@@ -161,30 +186,37 @@ export async function readSheet(key: string): Promise<SheetDocument | null> {
             transaction.onerror = () => reject(transaction.error);
             transaction.onabort = () => reject(transaction.error);
         });
-        if (!stored) return null;
+        if (!stored || currentOnlineActor(address.teamId) !== address.actor) return null;
         const doc = validateSheet(assembleStoredSheet(stored, images));
         for (const [id, data] of images) storedImageIds.set(data, id);
         return doc;
     } finally { db.close(); }
 }
 
-/**
- * fromSync: 팀 동기화가 다른 팀원의 공유본을 받아 쓸 때 — 다시 서버로 올리지 않습니다.
- * 그 밖에 팀 공유본(…:published)을 저장하면 온라인 팀이면 팀원 모두에게 올립니다 (lib/teamDocSync).
- */
-export async function saveSheet(key: string, document: SheetDocument, options: { fromSync?: boolean } = {}): Promise<void> {
-    await writeSheet(key, document);
-    if (!options.fromSync && key.endsWith(':published')) {
-        const parts = key.split(':');
-        parts.pop();
-        const songId = parts.pop();
-        const teamId = parts.join(':');
-        if (teamId && songId) markTeamDocDirty(teamId, sheetDocKey(teamId, songId));
-    }
+/** 편집 시작 시점의 저장 대상을 고정한다. 계정 전환 후 끝나는 지연 저장도 원래 계정에만 반영한다. */
+export function prepareSheetSave(key: string, options: { fromSync?: boolean } = {}) {
+    const address = sheetAddress(key);
+    if (!address) throw new Error('저장할 악보의 계정을 확인해 주세요.');
+    const { actor, teamId, songId, kind } = address;
+    if (currentOnlineActor(teamId) !== actor) throw new Error('팀 계정이 변경됐어요.');
+    // 팀 동기화로 받은 공유본과 개인 필기는 다시 서버로 올리지 않는다.
+    const publish = !options.fromSync && kind === 'published' && actor
+        ? prepareTeamDocPublish(teamId, sheetDocKey(teamId, songId), actor)
+        : null;
+    return async (document: SheetDocument): Promise<void> => {
+        await writeSheet(key, document);
+        publish?.();
+    };
 }
 
-/** 이 기기에 저장된 팀 공유본 악보의 곡 id (처음 동기화할 때 서버로 올릴 것을 찾습니다) */
-export async function listPublishedSheetSongIds(teamId: string): Promise<string[]> {
+export async function saveSheet(key: string, document: SheetDocument, options: { fromSync?: boolean } = {}): Promise<void> {
+    await prepareSheetSave(key, options)(document);
+}
+
+/** 현재 사용자의 기기에 저장된 팀 공유본 악보의 곡 id */
+export async function listPublishedSheetSongIds(teamId: string, actor: string | null = null): Promise<string[]> {
+    const prefix = sheetStoragePrefix(teamId, actor);
+    if (!prefix || currentOnlineActor(teamId) !== actor) return [];
     const db = await openSheetDatabase();
     try {
         const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
@@ -192,9 +224,12 @@ export async function listPublishedSheetSongIds(teamId: string): Promise<string[
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
-        const prefix = `${teamId}:`;
-        return keys.filter((key): key is string => typeof key === 'string' && key.startsWith(prefix) && key.endsWith(':published'))
-            .map((key) => key.slice(prefix.length, -':published'.length));
+        if (currentOnlineActor(teamId) !== actor) return [];
+        return keys.flatMap((key) => {
+            if (typeof key !== 'string' || !key.startsWith(prefix)) return [];
+            const address = sheetAddress(key);
+            return address?.kind === 'published' ? [address.songId] : [];
+        });
     } finally { db.close(); }
 }
 

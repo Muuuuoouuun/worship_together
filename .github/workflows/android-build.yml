@@ -1,0 +1,107 @@
+name: Android build
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CAPACITOR_SERVER_URL: http://localhost:4000
+      NEXTAUTH_URL: http://localhost:4000
+      NEXT_TELEMETRY_DISABLED: '1'
+      TEAM_DATABASE_PATH: ${{ github.workspace }}/.data/android-ci.sqlite
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Install build tools and dependencies
+        run: |
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0'
+          npm ci --ignore-scripts
+      - name: Build, test, lint and verify the USB debug APK
+        run: |
+          npm run phone:build -- --checks
+          git diff --exit-code -- android
+          jq -e --arg url "$CAPACITOR_SERVER_URL" '.server == $url' build/android/worship-usb-debug.json
+      - name: Upload the USB debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worship-usb-debug
+          path: build/android/worship-usb-debug.*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Prepare the app server and API 36 emulator
+        run: |
+          export NEXTAUTH_SECRET="$(openssl rand -hex 32)"
+          npm run build
+          npm run start -- -p 4000 --hostname 127.0.0.1 > "$RUNNER_TEMP/web.log" 2>&1 &
+          curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:4000/dashboard -o /dev/null
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdkmanager --install emulator 'system-images;android-36;default;x86_64'
+      - name: Verify the installed shell and retry after connecting USB
+        timeout-minutes: 12
+        run: |
+          # Use one explicit AVD registry for the SDK tools and the native emulator.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/worship-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/worship.avd"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          avdmanager create avd --name worship --path "$avd" --device pixel_6 \
+            --package 'system-images;android-36;default;x86_64' <<< no
+          test -s "$avd/config.ini"
+          # Some command-line tools register the device under the XDG config directory.
+          # Keep the descriptor beside this job's actual AVD even with those versions.
+          if [[ ! -s "$ANDROID_AVD_HOME/worship.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$avd" > "$ANDROID_AVD_HOME/worship.ini"
+          fi
+          "$emulator" -list-avds | tee "$RUNNER_TEMP/avds.txt"
+          grep -Fxq worship "$RUNNER_TEMP/avds.txt"
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          "$emulator" -avd worship -port 5554 -accel on -no-window \
+            -gpu software -no-snapshot -no-audio -no-boot-anim -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 120 adb wait-for-device
+          timeout 360 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          bash android/smoke-test.sh
+      - name: Show startup diagnostics
+        if: failure()
+        run: |
+          tail -n 50 "$RUNNER_TEMP/web.log" || true
+          tail -n 80 "$RUNNER_TEMP/emulator.log" || true
+      - name: Collect emulator screenshots and test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-checks
+          path: |
+            ${{ runner.temp }}/android-checks/
+            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/tests/testDebugUnitTest/
+          retention-days: 7

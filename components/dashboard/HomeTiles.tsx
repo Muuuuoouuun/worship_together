@@ -49,7 +49,7 @@ import {
     weekday,
     type ContiSetlist,
 } from '@/components/conti/model';
-import { AddButton, Avatar, AvatarStack, KeyText, SampleChip, STATUS, TONE_DOT, TONE_ICON, body, ink, line, ringCard, selected, sub, todayText } from '@/components/conti/ui';
+import { AddButton, Avatar, AvatarStack, KeyText, SampleChip, STATUS, TONE_DOT, body, ink, line, ringCard, selected, sub, todayText } from '@/components/conti/ui';
 
 /** 팀 배치 타일의 짧은 역할 이름 */
 const SHORT_ROLE: Record<WorshipRole, string> = {
@@ -98,6 +98,8 @@ const quietAction = cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'mt-4
 const SLOT = {
     todo: 'order-2 col-span-12 @2xl:order-none',
     conti: 'order-1 col-span-12 @2xl:order-none @2xl:col-span-6 @2xl:row-span-2',
+    /** 이번 주 콘티가 없을 때: 휴대폰에서 '지금 할 일'(같은 동작 포함) 뒤로 내려 빈 타일이 첫 화면을 차지하지 않게 합니다. */
+    contiEmpty: 'order-2 col-span-12 @2xl:order-none @2xl:col-span-6 @2xl:row-span-2',
     schedule: 'order-3 col-span-12 @2xl:order-none @2xl:col-span-6',
     request: 'order-4 col-span-12 @2xl:order-none @2xl:col-span-6 @4xl:col-span-3',
     team: 'order-6 col-span-12 @2xl:order-none @2xl:col-span-6 @4xl:col-span-3',
@@ -287,7 +289,7 @@ export default function HomeTiles({ sessionHref, team, titleAs: Title = 'h1', li
                         {team?.name ? `${team.name} · ` : ''}
                         {weekLabel(anchor)}
                     </p>
-                    <Title className={cn('mt-0.5 text-2xl font-semibold tracking-tight', ink)}>
+                    <Title className={cn('mt-0.5 text-xl min-[360px]:text-2xl font-semibold tracking-tight', ink)}>
                         {monthOf(anchor)}월 {dayOf(anchor)}일{' '}
                         <span className={cn('ml-1 font-normal', sub)}>
                             {dayName(anchor)} · {anchor === today ? <span className={todayText}>오늘</span> : dDay(anchor, today)}
@@ -333,7 +335,7 @@ export default function HomeTiles({ sessionHref, team, titleAs: Title = 'h1', li
             <div className="@container">
                 <div className="grid grid-cols-12 gap-4">
                     <TodoStrip todos={todos} viewer={hasTeam ? planning.viewer : null} ready={planning.ready} href={scheduleHref} className={SLOT.todo} />
-                    <ContiTile setlist={setlist} anchor={anchor} createHref={createHref} className={SLOT.conti} />
+                    <ContiTile setlist={setlist} anchor={anchor} createHref={createHref} className={setlist ? SLOT.conti : SLOT.contiEmpty} />
                     <ScheduleTile anchor={anchor} href={scheduleHref} sample={sample} className={SLOT.schedule} />
                     <RequestTile summary={summary} ready={planning.ready} href={requestsHref} sample={sample} className={SLOT.request} />
                     <TeamTile service={service} anchor={anchor} hasTeam={hasTeam} ready={planning.ready} rosterCount={roster.length} href={scheduleHref} className={SLOT.team} />
@@ -585,7 +587,7 @@ function ContiTile({ setlist, anchor, createHref, className }: { setlist: ContiS
     if (!setlist) {
         return (
             <Tile tone="mint" icon={ListMusic} title="이번 주 콘티" className={className}>
-                <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+                <div className="flex flex-1 flex-col items-center justify-center py-6 text-center @2xl:py-10">
                     <span className={cn('flex size-12 items-center justify-center rounded-2xl', TONE_TILE_ICON.mint)}>
                         <ListMusic size={22} aria-hidden="true" />
                     </span>
@@ -700,7 +702,7 @@ function ScheduleTile({ anchor, href, sample, className }: { anchor: string; hre
                             <span className={cn('ml-3', sub)}>{first.start}</span>
                         </p>
                         <p className={cn('mt-3 truncate text-sm font-medium', ink)}>
-                            <span className={cn('mr-1.5 text-xs font-normal', TONE_ICON[EVENT_KIND[first.kind].tone])}>{EVENT_KIND[first.kind].label}</span>
+                            <span className="mr-1.5 text-xs font-medium text-sky-800 dark:text-sky-300">{EVENT_KIND[first.kind].label}</span>
                             {first.title}
                         </p>
                         <p className={cn('mt-1 flex min-w-0 items-center gap-1 text-xs tabular-nums', sub)}>
@@ -984,7 +986,7 @@ function FeedTile({ planning, href, sample, className }: { planning: PlanningVie
                                         <span className={notice.actor ? body : cn('font-medium', ink)}>{notice.title}</span>
                                     </p>
                                     <span className={cn('mt-px shrink-0 text-[11px]', sub)}>
-                                        {notice.unread && <span className="mr-1 inline-block size-1.5 rounded-full bg-secondary align-middle" aria-label="새 소식" />}
+                                        {notice.unread && <span className="mr-1 inline-block size-1.5 rounded-full bg-secondary align-middle" role="img" aria-label="새 소식" />}
                                         {notice.ago}
                                     </span>
                                 </div>

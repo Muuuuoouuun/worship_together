@@ -8,7 +8,8 @@ import { cn } from '@/lib/utils';
 import { Button, buttonVariants } from '@/components/ui/button';
 import Notice from '@/components/ui/Notice';
 import { buildLiveSnapshot, type LiveSnapshotInput } from '@/lib/liveSnapshot';
-import { registerOnlineTeams, syncTeam } from '@/lib/teamDocSync';
+import { currentOnlineActor, getSyncStatus, syncTeam } from '@/lib/teamDocSync';
+import { useTeamDocAccount } from '@/hooks/useTeamDocAccount';
 import { subscribeTeamStream } from '@/lib/teamStream';
 import type { LiveSessionSummary } from '@/lib/server/liveRepository';
 import { liveSessionHref } from './links';
@@ -27,9 +28,10 @@ type Phase =
  * - 시작 권한이 있으면 최신 콘티를 받아 와 확인 화면 → '예배 시작' (팀원 모두에게 알림)
  * - 권한이 없으면 인도자가 시작할 때까지 기다리다 시작되면 저절로 들어갑니다.
  */
-export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun, leaders }: { teamId: string; teamName: string; teamIds: string[]; setlistId: string | null; canRun: boolean; leaders: string[] }) {
+export default function LiveStart({ userId, teamId, teamName, teamIds, setlistId, canRun, leaders }: { userId: string; teamId: string; teamName: string; teamIds: string[]; setlistId: string | null; canRun: boolean; leaders: string[] }) {
     const router = useRouter();
     const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
+    useTeamDocAccount(userId, teamIds);
 
     useEffect(() => {
         let active = true;
@@ -43,9 +45,11 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
                 if (body.session) { enter(body.session); return; }
                 if (!canRun) { setPhase({ kind: 'waiting' }); return; }
                 // 다른 팀원이 방금 바꾼 콘티까지 받아 온 뒤 사본을 만듭니다.
-                registerOnlineTeams(teamIds);
                 await syncTeam(teamId);
                 if (!active) return;
+                if (currentOnlineActor(teamId) !== userId || getSyncStatus(teamId).state !== 'idle') {
+                    throw new Error('팀 콘티를 확인하지 못했습니다. 연결과 로그인 계정을 확인하고 다시 시도해 주세요.');
+                }
                 setPhase({ kind: 'confirm', snapshot: buildLiveSnapshot(teamId, setlistId) });
             } catch (error) {
                 if (active) setPhase({ kind: 'error', message: error instanceof Error ? error.message : '예배를 열지 못했어요.' });
@@ -59,7 +63,7 @@ export default function LiveStart({ teamId, teamName, teamIds, setlistId, canRun
             active = false;
             unsubscribe();
         };
-    }, [teamId, teamIds, setlistId, canRun, router]);
+    }, [teamId, userId, setlistId, canRun, router]);
 
     async function start(snapshot: LiveSnapshotInput) {
         setPhase({ kind: 'starting' });

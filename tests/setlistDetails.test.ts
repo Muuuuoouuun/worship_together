@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import SetlistTimeline, { SetlistSongKey } from '../components/library/SetlistTimeline';
 import {
     TRANSITION_NOTE_MAX_LENGTH,
     cleanTransitionNote,
@@ -58,6 +61,32 @@ test('이번 주 Key 가 있으면 그것을, 없으면 원곡 Key 를 쓴다', 
     const onlyTarget = resolveSongPlan(song('s1', null, null), { songId: 's1', targetKey: 'E' });
     assert.equal(onlyTarget.key, 'E', '원곡 Key 를 몰라도 이번 주 Key 는 쓴다');
     assert.equal(onlyTarget.keyChanged, false);
+});
+
+test('보관함의 저장 콘티와 타임라인은 같은 곡도 예배별 연주 Key를 표시하고 원곡 정보는 유지한다', () => {
+    const original: LibrarySong = {
+        id: 'song', team_id: TEAM, title: '찬양', artist: null, original_key: 'G', bpm: 70,
+        music_xml_url: null, data_xml: null, created_at: NOW, updated_at: NOW,
+    };
+    const setlist = {
+        id: 'first', team_id: TEAM, title: '1부', theme: null, worship_date: NOW,
+        song_order: [original.id], songs: [original], created_at: NOW, updated_at: NOW,
+    };
+    const changed = { song: { songId: original.id, targetKey: 'A' } };
+    const keyLabel = (overrides: SetlistDetailMetadata['overrides'] | undefined, item = original) =>
+        renderToStaticMarkup(createElement(SetlistSongKey, { song: item, overrides }));
+    assert.match(keyLabel(changed), />Key A</);
+    assert.match(keyLabel({}), />Key G</);
+    assert.equal(keyLabel(undefined), '', '저장 정보를 읽기 전에 원곡 Key를 먼저 보여주지 않습니다');
+    assert.equal(keyLabel({}, { ...original, original_key: null }), '');
+    assert.match(keyLabel(changed, { ...original, original_key: null }), />Key A</);
+    const timeline = renderToStaticMarkup(createElement(SetlistTimeline, {
+        setlists: [setlist, { ...setlist, id: 'second', title: '2부' }],
+        overridesBySetlist: new Map<string, SetlistDetailMetadata['overrides']>([['first', changed], ['second', {}]]),
+        duplicateControl: () => null,
+    }));
+    assert.deepEqual(timeline.match(/>Key [A-G]</g), ['>Key A<', '>Key G<']);
+    assert.equal(original.original_key, 'G');
 });
 
 test('이번 주 BPM 이 있으면 그것을, 없거나 잘못되면 곡 보관함 BPM 을 쓴다', () => {

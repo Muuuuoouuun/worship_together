@@ -9,7 +9,7 @@ import { formatTimestamp, parseChapterText, parseTimestamp, validateYouTubeUrl, 
 import { saveSongForm } from '@/lib/songFormStorage';
 import { createClientId } from '@/lib/clientId';
 
-export default function SongFormEditor({ songId, teamId, initialForm }: { songId: string; teamId: string; initialForm: SongForm | null }) {
+export default function SongFormEditor({ songId, teamId, initialForm, online }: { songId: string; teamId: string; initialForm: SongForm | null; online: boolean }) {
     const [sections, setSections] = useState<SongFormSection[]>(initialForm?.sections ?? []);
     const [url, setUrl] = useState(initialForm?.youtubeUrl ?? '');
     const [source, setSource] = useState<SongForm['source']>(initialForm?.source ?? 'manual');
@@ -42,11 +42,11 @@ export default function SongFormEditor({ songId, teamId, initialForm }: { songId
         if (timed.some((s, i) => i > 0 && s.startSeconds! <= timed[i - 1].startSeconds!)) { setMessage('시작 시간은 섹션 순서대로 증가해야 합니다.'); return; }
         try {
             saveSongForm({ version: 1, songId, youtubeUrl, sections: sections.map(s => ({ ...s, label: s.label.trim() })), source, updatedAt: new Date().toISOString() }, teamId);
-            setDirty(false); setMessage('송폼을 이 브라우저에 저장했습니다.');
+            setDirty(false); setMessage(online ? '송폼을 저장했습니다. 연결되면 팀과 자동으로 동기화합니다.' : '송폼을 이 브라우저에 저장했습니다.');
         } catch (error) { setMessage(error instanceof Error ? error.message : '송폼 저장에 실패했습니다.'); }
     }
     return <div className="space-y-4">
-        <p className="text-xs leading-relaxed text-muted-foreground">섹션 버튼으로 연주 순서를 만들고 반복 구간을 추가하세요. 송폼은 이 브라우저에 저장되며 다른 기기와 자동 공유되지 않습니다.</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">섹션 버튼으로 연주 순서를 만들고 반복 구간을 추가하세요. {online ? '저장한 송폼은 팀원과 공유됩니다.' : '저장한 송폼은 이 브라우저에서만 볼 수 있어요.'}</p>
         <div className="flex flex-wrap gap-1.5">
             {['Intro', 'Verse 1', 'Verse 2', 'Pre-Chorus', 'Chorus', 'Bridge', 'Interlude', 'Outro'].map(label =>
                 <Button key={label} type="button" variant="outline" size="sm" disabled={sections.length >= 100} onClick={() => { change([...sections, { id: createClientId(), label, startSeconds: null }]); setSource('manual'); }}>+ {label}</Button>)}

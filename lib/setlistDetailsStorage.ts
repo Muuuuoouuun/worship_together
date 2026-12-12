@@ -3,7 +3,7 @@
  * 곡 보관함의 콘티(곡 순서)와 별도로 이 브라우저에 저장됩니다.
  */
 
-import { markTeamDocDirty } from './teamDocSync';
+import { localTeamDocKey, saveLocalTeamDoc } from './teamDocSync';
 
 export interface SongSetlistOverride {
     songId: string;
@@ -27,7 +27,8 @@ export interface SetlistComment {
     createdAt: string;
 }
 
-export type SetlistDetailStatus = 'writing' | 'confirmed';
+/** 작성 중 → 초안(곡 제목만 먼저 공유, 팀에 알림 · 마감은 아직) → 확정(끝까지 다 올림, 마감 충족) */
+export type SetlistDetailStatus = 'writing' | 'draft' | 'confirmed';
 
 export interface SetlistDetailMetadata {
     setlistId: string;
@@ -49,7 +50,7 @@ const LIMITS = { notes: 20, noteLength: 200, comments: 300, commentLength: 300, 
 export const TRANSITION_NOTE_MAX_LENGTH = 120;
 
 export function getSetlistDetailsKey(teamId: string, setlistId: string): string {
-    return `worship:setlist-details:v1:${encodeURIComponent(teamId)}:${encodeURIComponent(setlistId)}`;
+    return localTeamDocKey(teamId, `worship:setlist-details:v1:${encodeURIComponent(teamId)}:${encodeURIComponent(setlistId)}`);
 }
 
 function text(value: unknown, max: number): string | null {
@@ -120,7 +121,7 @@ export function sanitizeSetlistDetails(value: unknown, teamId: string, setlistId
         teamId,
         overrides,
         owner: text(raw.owner, LIMITS.name),
-        status: raw.status === 'confirmed' ? 'confirmed' : raw.status === 'writing' ? 'writing' : undefined,
+        status: raw.status === 'confirmed' || raw.status === 'draft' || raw.status === 'writing' ? raw.status : undefined,
         comments,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date(0).toISOString(),
     };
@@ -187,11 +188,10 @@ export function readSetlistDetailsStamp(
 
 function write(meta: SetlistDetailMetadata): void {
     try {
-        localStorage.setItem(getSetlistDetailsKey(meta.teamId, meta.setlistId), JSON.stringify(meta));
+        saveLocalTeamDoc(meta.teamId, getSetlistDetailsKey(meta.teamId, meta.setlistId), JSON.stringify(meta));
     } catch {
         throw new Error('콘티 정보를 저장하지 못했어요. 브라우저 저장 공간과 설정을 확인해주세요.');
     }
-    markTeamDocDirty(meta.teamId, getSetlistDetailsKey(meta.teamId, meta.setlistId));
     window.dispatchEvent(new CustomEvent(SETLIST_DETAILS_CHANGED_EVENT, { detail: { teamId: meta.teamId, setlistId: meta.setlistId } }));
 }
 

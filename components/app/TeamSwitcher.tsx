@@ -63,24 +63,24 @@ export default function TeamSwitcher({ teams, currentId, variant }: { teams: { i
     const sidebar = variant === 'sidebar';
 
     return (
-        <div ref={root} className={cn('relative min-w-0', sidebar && 'w-full')}>
+        <div ref={root} className={cn('relative min-w-0', sidebar ? 'w-full' : 'max-w-44')}>
             <button
                 type="button"
                 onClick={() => setOpen((value) => !value)}
                 aria-expanded={open}
                 aria-controls={menuId}
-                aria-label={`지금 팀 ${current.name}, 팀 바꾸기`}
                 disabled={pending}
                 className={cn(
                     'flex min-w-0 items-center gap-2 text-left transition-colors disabled:opacity-60',
                     sidebar
                         ? 'w-full rounded-2xl bg-muted/70 px-3.5 py-2.5 hover:bg-muted'
-                        : 'h-10 max-w-[11rem] rounded-full px-3 hover:bg-muted',
+                        : 'h-11 w-full gap-1 rounded-full px-2 hover:bg-muted sm:gap-2 sm:px-3',
                 )}
             >
                 <span className="min-w-0 flex-1">
-                    {sidebar ? <span className="block text-[11px] text-muted-foreground">지금 팀</span> : null}
+                    <span className={sidebar ? 'block text-[11px] text-muted-foreground' : 'sr-only'}>지금 팀 </span>
                     <span className={cn('block truncate font-semibold tracking-tight text-foreground', sidebar ? 'text-sm' : 'text-[15px]')}>{current.name}</span>
+                    <span className="sr-only">, 팀 바꾸기</span>
                 </span>
                 <ChevronsUpDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             </button>
@@ -89,7 +89,7 @@ export default function TeamSwitcher({ teams, currentId, variant }: { teams: { i
                     id={menuId}
                     className={cn(
                         'absolute z-50 mt-2 w-64 overflow-hidden rounded-2xl bg-card p-1.5 text-card-foreground shadow-[0_16px_40px_-16px_rgba(15,23,42,0.35)] ring-1 ring-border animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none',
-                        sidebar ? 'left-0 right-0 w-auto' : 'left-0',
+                        sidebar ? 'left-0 right-0 w-auto' : 'left-0 max-w-[calc(100vw-4.5rem)]',
                     )}
                 >
                     <p className="px-3 pb-1 pt-2 text-xs font-medium text-muted-foreground">내 팀</p>

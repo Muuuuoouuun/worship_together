@@ -9,6 +9,8 @@ import { worshipRoles, type TeamMember, type WorshipRole } from '@/types/team';
 import { Bell, CalendarDays, CalendarPlus, CalendarX2, Check, ChevronDown, ClipboardCopy, Copy, Download, ExternalLink, List, MessageSquare, Music, Plus, RotateCcw, Search, Send, Share2, Sparkles, Table, Users, X } from 'lucide-react';
 import { downloadIcsFile, getMyGoogleCalendarUrl, generateMyScheduleShareText } from '@/lib/calendarExport';
 import { cn } from '@/lib/utils';
+import { DUTY_STATE_LABEL, pickNextDuty, summarizeMyDuties } from '@/lib/planningView';
+import { linkSetlistCommand, setlistDutyIds, setlistLinkChoices, type LibrarySetlistSummary } from '@/lib/serviceLink';
 import { useTeamPolicy } from '@/components/app/TeamConnection';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { STATUS, type StatusTone } from '@/components/ui/status';
@@ -34,6 +36,7 @@ const outlineXs = cn(buttonVariants({ variant: 'outline', size: 'xs' }));
 const checkbox = 'size-4 shrink-0 rounded accent-foreground';
 const iconTile = 'flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted text-foreground';
 const attendanceLabels = { pending: '응답 대기', confirmed: '참석 확정', absent: '불참' };
+const DUTY_TONE: Record<ScheduleSlot['attendance'], StatusTone> = { confirmed: 'ok', pending: 'warn', absent: 'danger' };
 const alertLabels = { absence: '불참 알림', substitute: '대체 인원 요청', notice: '긴급 공지' };
 const ABSENCE_REASONS = ['개인 사정', '시험/학업', '출장/야근', '가족 행사', '건강/컨디션'];
 const NO_ALERTS: UrgentAlert[] = [];
@@ -41,19 +44,22 @@ type Send = PlanningPanelProps['onCommand'];
 type Actions = { send: Send; disabled: boolean };
 
 /** 날짜까지 남은 시간. 배경 없는 글자색만 돌려줍니다 (오늘 = 강조색, 진행 중 = 주황). */
+/** 한국 날짜(YYYY-MM-DD) — D-day는 시간 차이가 아니라 달력 날짜로 셉니다(홈 · 콘티의 D-day와 같은 기준). */
+const kstDay = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
+
 function getRelativeDateLabel(iso: string, nowMs: number) {
     const targetMs = Date.parse(iso);
     const diffHours = (targetMs - nowMs) / (1000 * 60 * 60);
-    const diffDays = Math.round((targetMs - nowMs) / (1000 * 60 * 60 * 24));
     if (diffHours < -24) return { text: '종료', cls: 'text-muted-foreground/70' };
-    if (diffHours >= -24 && diffHours < 0) return { text: '진행 중', cls: 'font-semibold text-secondary' };
-    if (diffHours >= 0 && diffHours <= 18) return { text: '오늘', cls: 'font-semibold text-brand' };
+    if (diffHours < 0) return { text: '진행 중', cls: 'font-semibold text-secondary' };
+    const diffDays = Math.round((Date.parse(kstDay(targetMs)) - Date.parse(kstDay(nowMs))) / 86_400_000);
+    if (diffDays === 0) return { text: '오늘', cls: 'font-semibold text-brand' };
     if (diffDays === 1) return { text: '내일', cls: 'font-semibold text-foreground' };
     return { text: `D-${diffDays}`, cls: 'tabular-nums text-muted-foreground' };
 }
 
 function shortDateTime(iso: string) {
-    return new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    return new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 function slotTone(slot: ScheduleSlot): StatusTone {
@@ -548,11 +554,42 @@ function AlertCard({ alert, event, names, manager, className, ...actions }: Acti
     </li>;
 }
 
+/**
+ * 내가 배치됐는데 아직 응답하지 않은 자리가 있으면 일정 카드 맨 위에서 바로 응답합니다.
+ * 팀원에게 이 일정에서 가장 중요한 동작이 상세 · 안내 · 알림 아래에 묻히지 않게 합니다.
+ */
+function MyRsvpPrompt({ event, userId, now, disabled, send, className }: { event: TeamSchedule; userId: string; now: number; disabled: boolean; send: Actions['send']; className?: string }) {
+    const [declining, setDeclining] = useState(false);
+    const mine = event.slots.filter(slot => slot.memberId === userId && slot.attendance === 'pending');
+    if (event.cancelled || !mine.length || Date.parse(event.endsAt) < now) return null;
+    const roles = mine.map(slot => worshipRoles[slot.role]).join(' · ');
+    // 한 사람이 같은 일정에 두 자리면 한 자리씩 차례로 보냅니다(동시에 저장하면 서로 덮어쓰거나 비활성 상태가 엇갈립니다).
+    const respond = async (attendance: 'confirmed' | 'absent', reason = '') => {
+        for (const slot of mine) if (!await send({ type: 'attendance.set', eventId: event.id, slotId: slot.id, attendance, reason, ...(attendance === 'absent' ? { autoRequestSubstitute: true } : {}) })) break;
+    };
+    return <section aria-label="내 참석 응답" className={cn('rounded-2xl border border-brand/25 bg-brand/5 px-4 py-3.5', className)}>
+        <p className="text-sm font-semibold text-foreground">{roles} 자리에 배치됐어요</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">참석 여부를 알려 주면 인도자에게 바로 전달돼요.</p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" disabled={disabled} aria-label={`${roles} 참석 확정`} onClick={() => void respond('confirmed')}>
+                <Check /> 참석 확정
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={disabled} aria-expanded={declining} onClick={() => setDeclining(open => !open)}>
+                {declining ? '닫기' : '못 가요'}
+            </Button>
+        </div>
+        {declining ? <div className="mt-3 space-y-2">
+            <p className={eyebrow}>사유를 고르면 불참으로 응답하고 대체 인원 요청이 가요</p>
+            <ReasonChips disabled={disabled} onPick={reason => void respond('absent', reason)} />
+        </div> : null}
+    </section>;
+}
+
 /** 1클릭 불참 사유 칩 */
 function ReasonChips({ disabled, onPick, titleSuffix = '사유로 1클릭 불참 응답' }: { disabled: boolean; onPick: (reason: string) => void; titleSuffix?: string }) {
-    return <div className="flex flex-wrap gap-1.5">
+    return <div className="flex flex-wrap gap-1.5 max-lg:gap-3">
         {ABSENCE_REASONS.map(reason => (
-            <button key={reason} type="button" disabled={disabled} className={outlineXs} title={`‘${reason}’ ${titleSuffix}`} onClick={() => onPick(reason)}>
+            <button key={reason} type="button" disabled={disabled} className={cn(outlineXs, 'max-lg:hit-44')} title={`‘${reason}’ ${titleSuffix}`} onClick={() => onPick(reason)}>
                 {reason}
             </button>
         ))}
@@ -1055,6 +1092,8 @@ function EventItem({ event, defaultOpen, now, alerts, manager, members, names, u
             <p className="break-words text-xs text-muted-foreground">장소: {event.location || '미정'}</p>
         </header>
 
+        <MyRsvpPrompt event={event} userId={userId} now={now} disabled={actions.disabled} send={actions.send} className="mt-4" />
+
         <SlotSummary slots={event.slots} className="mt-4" />
 
         {manager && live ? (
@@ -1212,11 +1251,12 @@ function EventItem({ event, defaultOpen, now, alerts, manager, members, names, u
                     </Disclosure>
                 ) : null}
 
-                <section aria-label="일정 안내" className="space-y-1.5"><h4 className={subTitle}>안내 사항</h4><p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground/75">{event.notes || '등록된 안내 사항이 없습니다.'}</p></section>
-                <section aria-label="일정별 긴급 알림">
+                {/* 비어 있는 안내 · 알림은 관리자에게만 (팀원에게는 내용 없는 제목만 늘어나 배정·참석이 밀려납니다) */}
+                {event.notes || manager ? <section aria-label="일정 안내" className="space-y-1.5"><h4 className={subTitle}>안내 사항</h4><p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground/75">{event.notes || '등록된 안내 사항이 없습니다.'}</p></section> : null}
+                {alerts.length || manager ? <section aria-label="일정별 긴급 알림">
                     <h4 className={subTitle}>이 일정의 알림 · 해결 기록</h4>
                     {alerts.length ? <ul>{alerts.map(alert => <AlertCard key={alert.id} {...actions} alert={alert} event={event} names={names} manager={manager} />)}</ul> : <p className="mt-1.5 text-sm text-muted-foreground">등록된 알림이 없습니다.</p>}
-                </section>
+                </section> : null}
                 <section aria-label="역할 배정과 참석">
                     <h4 className={subTitle}>역할 배정·참석</h4>
                     {event.slots.length ? <ul className="mt-1">{event.slots.map(slot => <SlotCard key={slot.id} {...actions} slot={slot} event={event} alerts={alerts} members={members} names={names} userId={userId} manager={manager} allEvents={allEvents} workloadMap={workloadMap} />)}</ul> : <p className="mt-1.5 text-sm text-muted-foreground">아직 등록된 역할이 없습니다.</p>}
@@ -1302,7 +1342,61 @@ const TEMPLATE_PRESETS = [
     }) },
 ];
 
-export default function SchedulePanel({ state, members, userId, busy, onCommand }: PlanningPanelProps) {
+function LibrarySetlistLink({ setlist, events, now, userId, send, disabled }: Actions & {
+    setlist: LibrarySetlistSummary; events: TeamSchedule[]; now: number; userId: string;
+}) {
+    const { choices, suggested } = setlistLinkChoices(events, setlist, now);
+    const [picked, setPicked] = useState<string | null>(null);
+    const [saved, setSaved] = useState<string | null>(null);
+    const target = choices.find(event => event.id === (picked ?? suggested));
+    const count = target ? setlistDutyIds(target, userId).length : 0;
+
+    return (
+        <section aria-label="보관함 콘티 연결" className={cn('min-w-0 space-y-3 rounded-3xl p-5 [overflow-wrap:anywhere]', TONE_BLOCK.mint)}>
+            <div className="flex items-start gap-3">
+                <Music size={18} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0">
+                    <h3 className="text-[15px] font-semibold text-foreground">{setlist.title}</h3>
+                    <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{planningDate(setlist.worship_date)} · {setlist.songs.length}곡</p>
+                </div>
+            </div>
+            {choices.length ? (
+                <>
+                    <label className="block min-w-0">
+                        <span className={subTitle}>연결할 예배 (한국 시간)</span>
+                        <select className={cn(control, 'mt-1.5 max-w-full max-lg:text-base')} value={target?.id ?? ''} disabled={disabled}
+                            onChange={event => setPicked(event.target.value)}>
+                            <option value="">예배를 직접 선택하세요</option>
+                            {choices.map(event => <option key={event.id} value={event.id}>{planningDate(event.startsAt)} · {event.title}</option>)}
+                        </select>
+                    </label>
+                    {target && target.id !== saved && (
+                        <p className="text-xs leading-5 text-foreground/80">
+                            {target.setlistId && target.setlistId !== setlist.id && '기존 콘티 연결이 바뀝니다. '}
+                            {count ? `배정된 팀원 ${count}명에게 알림을 보냅니다.` : '알림을 받을 당번이 없어 콘티만 연결합니다.'}
+                        </p>
+                    )}
+                    {target && target.id === saved ? (
+                        <p role="status" className={subTitle}>{target.title}에 콘티를 연결했어요.</p>
+                    ) : (
+                        <Button type="button" className="h-auto min-h-11 w-full whitespace-normal sm:w-auto" disabled={disabled || !target}
+                            onClick={async () => {
+                                if (target && await send(linkSetlistCommand(target, setlist))) setSaved(target.id);
+                            }}>
+                            {count ? '일정 연결 & 당번 알림' : '일정에 콘티 연결'}
+                        </Button>
+                    )}
+                </>
+            ) : (
+                <p className="text-sm text-foreground/80">다가오는 예배 일정을 먼저 만들어 주세요.</p>
+            )}
+        </section>
+    );
+}
+
+export default function SchedulePanel({ state, members, userId, busy, onCommand, teamId, library }: PlanningPanelProps & {
+    teamId: string; library: LibrarySetlistSummary[];
+}) {
     const headingId = useId();
     const createFormId = useId();
     const [filter, setFilter] = useState<'upcoming' | 'my' | 'vacant' | 'past' | 'all'>('upcoming');
@@ -1465,6 +1559,10 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
     const myPendingSlots = useMemo(() => {
         return myUpcomingSlots.filter(item => item.slot.attendance === 'pending');
     }, [myUpcomingSlots]);
+    const myDutySummary = useMemo(() => summarizeMyDuties(myUpcomingSlots), [myUpcomingSlots]);
+    // 불참으로 응답한 사역은 '다음 섬김'으로 고르지 않습니다 (확정 → 응답 대기 순).
+    const nextDuty = useMemo(() => pickNextDuty(myUpcomingSlots), [myUpcomingSlots]);
+    const laterDuties = useMemo(() => myUpcomingSlots.filter(item => item !== nextDuty), [myUpcomingSlots, nextDuty]);
 
     const handleCopyKakao = async (event: TeamSchedule) => {
         const shareText = generateKakaoShareText(event, names);
@@ -1548,14 +1646,10 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
     const actions = useMemo(() => ({ send, disabled: busy || pending }), [send, busy, pending]);
 
     const searchParams = useSearchParams();
-    const linkSetlistTitle = searchParams.get('linkSetlistTitle');
-    const linkSetlistSongs = searchParams.get('linkSetlistSongs');
-    const linkSetlistId = searchParams.get('linkSetlistId');
-    const linkTarget = state.events.find(e => !e.cancelled);
-    const nextDuty = myUpcomingSlots[0];
+    const linkSetlistId = manager && searchParams.get('team') === teamId ? searchParams.get('linkSetlistId') : null;
+    const linkSetlist = linkSetlistId ? library.find(item => item.id === linkSetlistId) : null;
 
     const panelProps = (event: TeamSchedule) => ({
-        ...actions,
         event,
         manager,
         members,
@@ -1581,41 +1675,11 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
         </header>
 
         {/* 라이브러리에서 전달된 콘티 빠른 연결 */}
-        {linkSetlistTitle && (
-            <div className={cn('flex flex-wrap items-center justify-between gap-4 rounded-3xl p-5', TONE_BLOCK.mint)}>
-                <div className="flex min-w-0 items-start gap-3">
-                    <Music size={18} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <div className="min-w-0">
-                        <p className="text-[15px] font-semibold text-foreground">라이브러리에서 전달된 콘티: {linkSetlistTitle}</p>
-                        <p className="mt-0.5 text-xs leading-5 text-muted-foreground">가장 가까운 주일 일정에 연결하고 배정된 섬김이(당번)들에게 알림을 보낼 수 있습니다.</p>
-                    </div>
-                </div>
-                {linkTarget ? (
-                    <Button
-                        type="button"
-                        size="sm"
-                        className="h-auto min-h-9 whitespace-normal py-2 text-left"
-                        disabled={actions.disabled}
-                        onClick={() => {
-                            const target = state.events.find(e => !e.cancelled);
-                            if (target) {
-                                const songs = linkSetlistSongs ? linkSetlistSongs.split('||').map(s => s.trim()).filter(Boolean) : undefined;
-                                void actions.send({
-                                    type: 'event.updateSetlist',
-                                    eventId: target.id,
-                                    setlistTitle: linkSetlistTitle,
-                                    setlistSongs: songs,
-                                    setlistId: linkSetlistId ?? undefined,
-                                    notifyDuty: true,
-                                });
-                            }
-                        }}
-                    >
-                        다가오는 {linkTarget.title}에 연결 & 당번 알림 발송
-                    </Button>
-                ) : null}
-            </div>
-        )}
+        {linkSetlist ? (
+            <LibrarySetlistLink key={`${linkSetlist.id}:${linkSetlist.worship_date}:${userId}`} {...actions} setlist={linkSetlist} events={state.events} now={now} userId={userId} />
+        ) : linkSetlistId && !busy ? (
+            <p role="status" className="text-sm text-muted-foreground">이 팀의 보관함에서 콘티를 찾지 못했어요. 동기화 후 다시 연결해 주세요.</p>
+        ) : null}
 
         {/* 나의 다가오는 섬김 & 1초 빠른 응답 */}
         <section aria-label="나의 다가오는 섬김과 참석 응답" className={cn('space-y-4 rounded-3xl p-5 sm:p-6', TONE_BLOCK.mint)}>
@@ -1623,21 +1687,22 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 <h3 className="text-[17px] font-semibold tracking-tight text-foreground">
                     나의 다가오는 섬김 <span className="font-normal tabular-nums text-muted-foreground">({myUpcomingSlots.length}건)</span>
                 </h3>
-                {myPendingSlots.length > 0 ? (
+                {myDutySummary.tone === 'pending' ? (
                     <span className="mt-1 inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-secondary">
                         <span className="size-1.5 rounded-full bg-secondary" aria-hidden="true" />
-                        응답 필요 {myPendingSlots.length}건
+                        {myDutySummary.label}
                     </span>
-                ) : myUpcomingSlots.length > 0 ? (
-                    <span className="mt-1 shrink-0 text-xs font-semibold text-brand">모두 확정됨</span>
+                ) : myDutySummary.label ? (
+                    <span className={cn('mt-1 shrink-0 text-xs font-semibold', myDutySummary.tone === 'absent' ? STATUS.danger.text : 'text-brand')}>{myDutySummary.label}</span>
                 ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 max-lg:gap-y-3">
                 {myPendingSlots.length > 1 ? (
                     <Button
                         type="button"
                         size="xs"
+                        className="max-lg:hit-44"
                         disabled={actions.disabled}
                         onClick={() => void actions.send({
                             type: 'attendance.batchConfirm',
@@ -1648,7 +1713,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                     </Button>
                 ) : null}
                 {myUpcomingSlots.length > 0 && (
-                    <Button type="button" variant="outline" size="xs" onClick={() => void handleCopyMySchedule()} title="내 이번 달 사역 일정을 카카오톡용으로 원클릭 복사합니다">
+                    <Button type="button" variant="outline" size="xs" className="max-lg:hit-44" onClick={() => void handleCopyMySchedule()} title="내 이번 달 사역 일정을 카카오톡용으로 원클릭 복사합니다">
                         {copiedMySchedule ? (
                             <><Check className="text-brand" /><span className="text-brand">내 사역 복사됨!</span></>
                         ) : (
@@ -1656,7 +1721,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                         )}
                     </Button>
                 )}
-                <Button type="button" variant="outline" size="xs" onClick={() => setBlockedDatesModalOpen(true)} title="섬길 수 없는 날짜를 미리 등록해 두면 자동 배분에서 제외됩니다">
+                <Button type="button" variant="outline" size="xs" className="max-lg:hit-44" onClick={() => setBlockedDatesModalOpen(true)} title="섬길 수 없는 날짜를 미리 등록해 두면 자동 배분에서 제외됩니다">
                     <CalendarX2 className="text-muted-foreground" />
                     <span>사역 불가일 등록</span>
                     {myBlockedCount > 0 ? <span className="font-semibold tabular-nums text-destructive">{myBlockedCount}</span> : null}
@@ -1751,9 +1816,9 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 </div>
             ) : nextDuty ? (
                 <div>
-                    {/* 확정된 가장 가까운 사역 */}
+                    {/* 불참이 아닌 가장 가까운 사역 (확정 우선) */}
                     <div className="border-t border-black/5 pt-4 dark:border-white/10">
-                        <p className={eyebrow}><span className={cn('font-semibold', STATUS.ok.text)}>확정됨</span> · {worshipRoles[nextDuty.slot.role]}</p>
+                        <p className={eyebrow}><span className={cn('font-semibold', STATUS[DUTY_TONE[nextDuty.slot.attendance]].text)}>{DUTY_STATE_LABEL[nextDuty.slot.attendance]}</span> · {worshipRoles[nextDuty.slot.role]}</p>
                         <p className="mt-0.5 text-[15px] font-medium text-foreground">{nextDuty.event.title}</p>
                         <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{planningDate(nextDuty.event.startsAt)}</p>
 
@@ -1786,7 +1851,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                                 </ol>
                                 {nextDuty.event.setlistId && (
                                     <a
-                                        href={`/dashboard/songs/library?team=${nextDuty.event.setlistId}`}
+                                        href={`/dashboard/songs?${new URLSearchParams({ team: teamId, tab: 'order', setlist: nextDuty.event.setlistId })}`}
                                         className="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-brand underline-offset-4 hover:underline"
                                     >
                                         <span>악보 보관함에서 열기</span>
@@ -1816,7 +1881,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                     </div>
 
                     {/* 이후 다가오는 사역 */}
-                    {myUpcomingSlots.length > 1 && (
+                    {laterDuties.length > 0 && (
                         <div className="mt-3">
                             <button
                                 type="button"
@@ -1824,16 +1889,16 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                                 onClick={() => setShowAllMyDuties(!showAllMyDuties)}
                                 className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-foreground"
                             >
-                                <span>{showAllMyDuties ? '이후 다가오는 사역 접기' : `이후 다가오는 사역 (${myUpcomingSlots.length - 1}건 더보기)`}</span>
+                                <span>{showAllMyDuties ? '이후 다가오는 사역 접기' : `이후 다가오는 사역 (${laterDuties.length}건 더보기)`}</span>
                                 <ChevronDown size={13} aria-hidden="true" className={cn('text-muted-foreground transition-transform', showAllMyDuties && 'rotate-180')} />
                             </button>
 
                             {showAllMyDuties && (
                                 <ul className="divide-y divide-black/5 dark:divide-white/10">
-                                    {myUpcomingSlots.slice(1).map(({ event, slot }) => (
+                                    {laterDuties.map(({ event, slot }) => (
                                         <li key={slot.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3">
                                             <div className="min-w-0">
-                                                <p className={eyebrow}>{worshipRoles[slot.role]}</p>
+                                                <p className={eyebrow}><span className={cn('font-semibold', STATUS[DUTY_TONE[slot.attendance]].text)}>{DUTY_STATE_LABEL[slot.attendance]}</span> · {worshipRoles[slot.role]}</p>
                                                 <p className="text-sm font-medium text-foreground">{event.title} <span className="font-normal tabular-nums text-muted-foreground">({planningDate(event.startsAt)})</span></p>
                                             </div>
                                             <div className="flex items-center gap-1.5">
@@ -1846,7 +1911,25 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                         </div>
                     )}
                 </div>
-            ) : null}
+            ) : (
+                <div className="border-t border-black/5 pt-4 dark:border-white/10">
+                    {/* 다가오는 배정이 모두 불참 응답인 경우 */}
+                    <p className="text-xs leading-5 text-muted-foreground">불참으로 응답한 사역입니다. 대체 인원은 인도자가 조율합니다. 일정이 바뀌면 인도자에게 알려 주세요.</p>
+                    <ul className="mt-1 divide-y divide-black/5 dark:divide-white/10">
+                        {myUpcomingSlots.map(({ event, slot }) => (
+                            <li key={slot.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3">
+                                <div className="min-w-0">
+                                    <p className={eyebrow}><span className={cn('font-semibold', STATUS[DUTY_TONE[slot.attendance]].text)}>{DUTY_STATE_LABEL[slot.attendance]}</span> · {worshipRoles[slot.role]}</p>
+                                    <p className="text-sm font-medium text-foreground">{event.title} <span className="font-normal tabular-nums text-muted-foreground">({planningDate(event.startsAt)})</span></p>
+                                </div>
+                                <Button type="button" variant="outline" size="icon-xs" title="이 일정의 전체 사역 동의 현황 확인" aria-label="이 일정의 전체 사역 동의 현황 확인" onClick={() => setRsvpModalEvent(event)}>
+                                    <Users className="text-muted-foreground" />
+                                </Button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
 
             {/* 빈자리 충원 지원 유도 (팀에 빈자리/결석이 있을 때) */}
             {vacantHelpEvents.length > 0 && (
@@ -1924,7 +2007,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                             type="button"
                             aria-pressed={viewMode === value}
                             className={cn(
-                                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
+                                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors max-lg:h-9 max-lg:hit-44',
                                 viewMode === value ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
                             )}
                             onClick={() => setViewMode(value)}
@@ -1933,7 +2016,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                         </button>
                     ))}
                 </div>
-                <Button type="button" variant="outline" size="sm" className="max-sm:w-9 max-sm:px-0" title="이번 달 다가오는 모든 예배/연습 섬김 명단을 카카오톡 단톡방용으로 전체 복사합니다" onClick={() => void handleCopyMonthly()}>
+                <Button type="button" variant="outline" size="sm" className="max-sm:w-9 max-sm:px-0 max-lg:hit-44" title="이번 달 다가오는 모든 예배/연습 섬김 명단을 카카오톡 단톡방용으로 전체 복사합니다" onClick={() => void handleCopyMonthly()}>
                     {copiedMonthly ? (
                         <><Check className="text-brand" /><span className="max-sm:sr-only text-brand">사역표 복사됨!</span></>
                     ) : (
@@ -1962,7 +2045,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                                     <button
                                         type="button"
                                         onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
-                                        className="flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                                        className="flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground max-lg:hit-44"
                                         title="검색어 지우기 (Esc)"
                                         aria-label="검색어 지우기"
                                     >
@@ -1984,7 +2067,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                                 type="button"
                                 aria-pressed={filter === value}
                                 className={cn(
-                                    '-mb-px flex h-11 shrink-0 items-center border-b-2 text-sm transition-colors',
+                                    '-mb-px flex h-11 shrink-0 items-center border-b-2 text-sm transition-colors max-lg:hit-44',
                                     filter === value ? 'border-foreground font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
                                 )}
                                 onClick={() => { setFilter(value); setNow(Date.now()); }}
@@ -1995,14 +2078,14 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                     </div>
 
                     {/* 파트별 빠른 필터 */}
-                    <div role="group" aria-label="파트별 필터" className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 pt-1">
+                    <div role="group" aria-label="파트별 필터" className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 py-1 max-lg:py-1.5">
                         {PART_FILTERS.map(([val, lbl]) => (
                             <button
                                 key={val}
                                 type="button"
                                 aria-pressed={roleFilter === val}
                                 className={cn(
-                                    'inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium transition-colors',
+                                    'inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium transition-colors max-lg:hit-44',
                                     roleFilter === val ? 'bg-primary font-semibold text-primary-foreground' : 'border border-border text-foreground/75 hover:bg-muted',
                                 )}
                                 onClick={() => setRoleFilter(val)}
@@ -2054,7 +2137,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 )}
 
                 {selectedCalendarEvent && (
-                    <SelectedEventPanel {...panelProps(selectedCalendarEvent)} variant="calendar" onClose={() => setSelectedCalendarEventId(null)} />
+                    <SelectedEventPanel {...actions} {...panelProps(selectedCalendarEvent)} variant="calendar" onClose={() => setSelectedCalendarEventId(null)} />
                 )}
             </div>
         ) : viewMode === 'matrix' ? (
@@ -2072,7 +2155,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 />
 
                 {selectedCalendarEvent && (
-                    <SelectedEventPanel {...panelProps(selectedCalendarEvent)} variant="matrix" onClose={() => setSelectedCalendarEventId(null)} />
+                    <SelectedEventPanel {...actions} {...panelProps(selectedCalendarEvent)} variant="matrix" onClose={() => setSelectedCalendarEventId(null)} />
                 )}
             </div>
         ) : (
@@ -2107,7 +2190,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                     <ul>
                         {events.map((event, idx) => (
                             <li key={event.id} className="border-b border-border/70 py-6 first:pt-5 last:border-b-0">
-                                <EventItem {...panelProps(event)} defaultOpen={idx === 0 && (filter === 'upcoming' || filter === 'my')} now={now} />
+                                <EventItem {...actions} {...panelProps(event)} defaultOpen={idx === 0 && (filter === 'upcoming' || filter === 'my')} now={now} />
                             </li>
                         ))}
                     </ul>

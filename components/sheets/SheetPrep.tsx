@@ -8,7 +8,9 @@ import { buttonVariants } from '@/components/ui/button';
 import { Select } from '@/components/ui/input';
 import Notice from '@/components/ui/Notice';
 import { DEMO_TEAM_ID } from '@/lib/constants';
-import { LIBRARY_CHANGED_EVENT, readPrototypeLibrary } from '@/lib/libraryPrototypeStorage';
+import { LIBRARY_CHANGED_EVENT, libraryStorageKey, readPrototypeLibrary } from '@/lib/libraryPrototypeStorage';
+import { isLocalSheetTeam } from '@/lib/sheetStorage';
+import { currentOnlineActor, subscribeSyncStatus } from '@/lib/teamDocSync';
 import { getTeamServerSnapshot, getTeamSnapshot, parseTeamSnapshot, subscribeToTeams } from '@/lib/teamPrototype';
 
 const SheetAnnotationWorkspace = dynamic(() => import('@/components/session/SheetAnnotationWorkspace'), {
@@ -30,7 +32,13 @@ function subscribeLibrary(callback: () => void) {
  * 악보 준비. 팀은 지금 팀(로그인한 온라인 팀) → 이 브라우저의 체험 팀 → 예시 팀 순서로 정합니다.
  * 곡 목록은 곡 보관함과 같은 저장소(온라인 팀은 팀원 모두와 동기화)에서 읽습니다.
  */
-export default function SheetPrep({ initialSongId, onlineTeamId, canShare, demoSongs }: { initialSongId: string | null; onlineTeamId: string | null; canShare: boolean; demoSongs: { id: string; title: string }[] }) {
+export default function SheetPrep({ initialSongId, onlineTeamId, onlineUserId, canShare, demoSongs }: {
+    initialSongId: string | null;
+    onlineTeamId: string | null;
+    onlineUserId: string | null;
+    canShare: boolean;
+    demoSongs: { id: string; title: string }[];
+}) {
     const isClient = useSyncExternalStore(noop, () => true, () => false);
     const rawTeams = useSyncExternalStore(subscribeToTeams, getTeamSnapshot, getTeamServerSnapshot);
     const teamId = useMemo(() => {
@@ -42,23 +50,27 @@ export default function SheetPrep({ initialSongId, onlineTeamId, canShare, demoS
             return DEMO_TEAM_ID;
         }
     }, [onlineTeamId, rawTeams]);
+    const actor = useSyncExternalStore(subscribeSyncStatus, () => currentOnlineActor(teamId), () => null);
+    const ready = onlineTeamId ? Boolean(actor && actor === onlineUserId) : !actor && isLocalSheetTeam(teamId);
     const libraryRaw = useSyncExternalStore(subscribeLibrary, () => {
-        try { return localStorage.getItem(`worship-together:library:v1:${encodeURIComponent(teamId)}`) ?? ''; } catch { return ''; }
+        if (!ready) return '';
+        try { return localStorage.getItem(libraryStorageKey(teamId)) ?? ''; } catch { return ''; }
     }, () => '');
     const songs = useMemo(() => {
         void libraryRaw;
-        if (!isClient) return [];
+        if (!isClient || !ready) return [];
         try {
             const library = readPrototypeLibrary(teamId);
             if (library?.songs.length) return library.songs.map((song) => ({ id: song.id, title: song.title }));
         } catch { /* 아래 예시 곡 */ }
         return teamId === DEMO_TEAM_ID ? demoSongs : [];
-    }, [isClient, teamId, libraryRaw, demoSongs]);
+    }, [isClient, ready, teamId, libraryRaw, demoSongs]);
     const [picked, setPicked] = useState<string | null>(initialSongId);
     const [page, setPage] = useState(1);
     const song = songs.find((item) => item.id === picked) ?? songs[0] ?? null;
 
     if (!isClient) return <div className="h-96 animate-pulse rounded-3xl bg-muted" />;
+    if (!ready) return <Notice tone="info">팀 계정을 확인하고 있어요. 계속 기다리는 경우 새로고침해 주세요.</Notice>;
     if (!song) {
         return (
             <section className="rounded-3xl border border-dashed border-input px-5 py-10 text-center">
@@ -83,11 +95,12 @@ export default function SheetPrep({ initialSongId, onlineTeamId, canShare, demoS
             {onlineTeamId ? (
                 <Notice tone="info">
                     {canShare
-                        ? "'팀에 공유' 한 악보는 팀원 모두의 기기와 예배 중 화면에 보여요. 내 표시는 공유하기 전까지 이 기기에만 있어요."
-                        : '악보 공유는 콘티 편집 권한이 있는 팀원이 해요. 내 표시 · 메모는 이 기기에 저장돼요.'}
+                        ? '전체 공유본으로 저장한 악보는 팀원 모두에게 보여요.'
+                        : '악보 공유는 콘티 편집 권한이 있는 팀원이 해요.'}
+                    {' '}내 필기와 무대 메모는 이 기기의 내 계정에만 보여요. 저장한 계정을 확인할 수 없는 이전 자료는 그대로 보관하고 자동으로 불러오지 않아요.
                 </Notice>
             ) : null}
-            <SheetAnnotationWorkspace key={`${teamId}:${song.id}`} teamId={teamId} songId={song.id} title={song.title} page={page} onPageChange={setPage} canTurnPage onPageCountChange={() => {}} />
+            <SheetAnnotationWorkspace key={JSON.stringify([actor, teamId, song.id])} actor={actor} canShare={canShare} teamId={teamId} songId={song.id} title={song.title} page={page} onPageChange={setPage} canTurnPage />
         </div>
     );
 }

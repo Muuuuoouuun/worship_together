@@ -19,7 +19,7 @@ export default function LiveEnded({ model }: { model: LiveScreenModel }) {
 
     const meta = [model.teamName, model.dateLabel].filter(Boolean).join(' · ');
     return (
-        <main className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center">
+        <main className="flex h-full flex-col items-center justify-center-safe overflow-y-auto px-6 py-10 text-center">
             <span className="flex size-16 shrink-0 items-center justify-center rounded-full bg-brand/10 text-brand animate-in fade-in zoom-in-90 duration-500 motion-reduce:animate-none">
                 <Check className="size-8" strokeWidth={2.5} aria-hidden="true" />
             </span>
@@ -42,6 +42,9 @@ export default function LiveEnded({ model }: { model: LiveScreenModel }) {
                 <Link href={model.contiHref} className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'h-14 w-full text-base')}>
                     콘티 보기
                 </Link>
+                {model.communityHref && <Link href={model.communityHref} className={buttonVariants({ variant: 'link' })}>
+                    팀과 예배 소감 나누기
+                </Link>}
             </div>
         </main>
     );

@@ -20,14 +20,7 @@ export default function LiveContiWorkspace(props: Props) {
         <div className="flex flex-col gap-5">
             <PageHeader
                 title="콘티·악보"
-                description={
-                    <>
-                        {source.kind === 'server' ? '서버에 저장된 콘티' : '곡 보관함에 저장된 콘티'}를 이번 주 순서·송폼·특이사항과 함께 봐요
-                        <Link href="/dashboard/songs/deadline" className="ml-1.5 inline-flex items-center text-xs font-semibold text-brand underline-offset-2 hover:underline">
-                            마감 알림 목업 →
-                        </Link>
-                    </>
-                }
+                description={source.kind === 'online' || source.kind === 'server' ? '팀 콘티의 마감과 이번 주 곡 순서·송폼·특이사항을 확인하세요.' : '곡 보관함에 저장된 콘티와 이번 주 곡 순서·송폼·특이사항을 확인하세요.'}
                 actions={
                     <>
                     {source.teams.length > 1 && (
@@ -56,7 +49,7 @@ export default function LiveContiWorkspace(props: Props) {
                                 aria-label="보는 사람"
                                 value={localViewerId}
                                 onChange={(event) => chooseViewer(event.target.value)}
-                                className="max-w-32 bg-transparent text-base font-semibold text-foreground outline-none sm:text-xs"
+                                className="h-full min-w-0 max-w-[9.5rem] cursor-pointer truncate bg-transparent text-base font-semibold text-foreground outline-none max-lg:h-11 sm:max-w-44 sm:text-xs"
                             >
                                 {source.viewers.map((member) => (
                                     <option key={member.userId} value={member.userId}>

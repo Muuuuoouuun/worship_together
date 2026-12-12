@@ -5,6 +5,7 @@ import { CATCH_UP_LIMIT, TeamEvents } from '../lib/server/teamEvents';
 import { TeamDocs } from '../lib/server/teamDocs';
 import { contiSaveHook } from '../lib/server/notices';
 import { contiNotices } from '../lib/contiNotices';
+import { linkSetlistCommand } from '../lib/serviceLink';
 import type { PlanningCommand } from '../types/planning';
 
 /*
@@ -33,6 +34,46 @@ function addEvent(repo: TeamRepository, teamId: string) {
     const command: PlanningCommand = { type: 'event.save', input: { title: '주일 예배', kind: 'worship', startsAt: startsAt.toISOString(), endsAt: new Date(startsAt.getTime() + 7200000).toISOString(), location: '본당', notes: '' } };
     return repo.updatePlanning(teamId, leader.id, command).events[0];
 }
+
+test('보관함 콘티 연결은 일정 관리 권한을 확인하고 선택한 예배의 실제 당번에게만 알림', () => {
+    const { repo, teamId } = seed();
+    try {
+        const docs = new TeamDocs(repo.database, repo, new TeamEvents(repo.database));
+        const service = addEvent(repo, teamId);
+        const rehearsal = repo.updatePlanning(teamId, leader.id, { type: 'event.save', input: {
+            title: '전날 연습', kind: 'rehearsal', startsAt: new Date(Date.parse(service.startsAt) - 86400000).toISOString(),
+            endsAt: new Date(Date.parse(service.endsAt) - 86400000).toISOString(), location: '', notes: '',
+        } }).events[0];
+        const list = { id: 'sunday', title: '주일 2부', worship_date: service.startsAt, songs: ['찬양 A', '찬양 B'] };
+        const command = linkSetlistCommand(service, list);
+        const connect = (userId: string, input = command) => repo.applyPlanning(teamId, userId, input, docs);
+        const libraryKey = `worship-together:library:v1:${encodeURIComponent(teamId)}`;
+        const library = JSON.stringify({ version: 1, songs: [{ id: 'a', title: list.songs[0] }, { id: 'b', title: list.songs[1] }], setlists: [{ ...list, song_order: ['a', 'b'] }] });
+        assert.throws(() => connect(leader.id), /콘티가 바뀌었거나/);
+        assert.ok(docs.put(teamId, leader, libraryKey, library, 0).ok);
+        assert.throws(() => connect(keys.id), /관리자/);
+        assert.throws(() => connect('outsider'), /접근/);
+        assert.throws(() => connect(leader.id, linkSetlistCommand(rehearsal, list)), /예배 시간/);
+        const stale = new Date(Date.parse(service.startsAt) + 3600000).toISOString();
+        assert.throws(() => connect(leader.id, linkSetlistCommand({ ...service, startsAt: stale }, list)), /예배 시간/);
+        assert.throws(() => connect(leader.id, linkSetlistCommand(service, { ...list, worship_date: stale })), /콘티가 바뀌었거나/);
+        assert.deepEqual(connect(leader.id).created, [], '배정이 비어 있어도 전체 알림으로 바꾸지 않습니다');
+        const placeholder = repo.addMemberDirect(teamId, leader.id, '이름만 등록', 'bass');
+        const eventId = service.id;
+        repo.updatePlanning(teamId, leader.id, { type: 'slot.save', eventId, role: 'bass', memberId: placeholder.userId });
+        repo.updatePlanning(teamId, leader.id, { type: 'slot.save', eventId, role: 'keyboard', memberId: keys.id });
+        const placed = repo.updatePlanning(teamId, leader.id, { type: 'slot.save', eventId, role: 'vocal', memberId: vocal.id });
+        const vocalSlot = placed.events.find(item => item.id === eventId)!.slots.find(slot => slot.memberId === vocal.id)!;
+        repo.updatePlanning(teamId, vocal.id, { type: 'attendance.set', eventId, slotId: vocalSlot.id, attendance: 'absent', reason: '개인 사정' });
+        const linked = connect(leader.id);
+        assert.deepEqual(linked.created.map(item => item.recipientIds), [[keys.id]]);
+        assert.equal(linked.state.events.find(item => item.id === rehearsal.id)?.setlistId, undefined);
+        assert.deepEqual(linked.state.events.find(item => item.id === service.id)?.setlistSongs, list.songs);
+        repo.setPolicy(teamId, leader.id, { planningManage: 'everyone', contiEdit: 'admins' });
+        assert.equal(connect(keys.id).created.length, 0, '본인에게 알리지 않습니다');
+        assert.equal(docs.put(teamId, keys, libraryKey, '{}', 1).ok, false, '일정 권한으로 곡 보관함을 수정할 수 없습니다');
+    } finally { repo.close(); }
+});
 
 test('substitute asks skip roster placeholders who cannot see them; with only placeholders the whole team is asked', () => {
     const { repo, teamId } = seed();

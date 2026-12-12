@@ -2,9 +2,13 @@ import * as z from 'zod';
 import { createClientId } from './clientId';
 import { isPlaceholderMember, worshipRoles, type TeamMember } from '../types/team';
 import { DEFAULT_POLICY, can, receivesManagerNotices, type TeamPolicy } from './permissions';
+import { ANONYMOUS_AUTHOR, activeEta, deadlineAt, deadlineSettingsOf, deadlineSettingsSchema, deadlineTargets, inQuietHours, afterQuietHours, nudgeAvailableAt, nudgeTitle, openNudges, type DeadlineSources } from './contiDeadline';
+import { setlistDutyIds } from './serviceLink';
 import { canHandleSlot, canManagePlanning, emptyPlanningState, leadParts, partOfRole, planningDate, planningDay, requestKinds, scheduleTemplates, type LeadPart, type PlanningCommand, type PlanningState, type PlanningTarget, type RotationGroup, type ScheduleSlot, type TeamAnnouncement, type TeamSchedule } from '../types/planning';
 
 const id = z.string().min(1).max(200);
+// 콘티 ID가 최대 길이여도 'setlist:' 접두어를 붙여 보관할 수 있습니다.
+const deadlineKey = z.string().min(1).max(200 + 'setlist:'.length);
 const body = z.string().trim().min(1, '내용을 입력해주세요.').max(1500);
 const role = z.enum(Object.keys(worshipRoles) as [keyof typeof worshipRoles, ...Array<keyof typeof worshipRoles>]);
 const scheduleInput = z.object({
@@ -51,6 +55,7 @@ const commandSchema = z.discriminatedUnion('type', [
         setlistSongs: z.array(z.string().trim().max(100)).max(30).optional(),
         setlistId: z.string().trim().max(200).optional(),
         notifyDuty: z.boolean().optional(),
+        linkSnapshot: z.object({ startsAt: z.iso.datetime({ offset: true }), worshipDate: z.iso.datetime({ offset: true }) }).optional(),
     }),
     z.object({ type: z.literal('slot.save'), eventId: id, slotId: id.optional(), role, memberId: id.nullable() }),
     z.object({ type: z.literal('slot.remove'), eventId: id, slotId: id }),
@@ -117,18 +122,38 @@ const commandSchema = z.discriminatedUnion('type', [
     z.object({ type: z.literal('member.blockDate'), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), reason: z.string().trim().max(200).optional() }),
     z.object({ type: z.literal('member.unblockDate'), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
     z.object({ type: z.literal('partLead.set'), part: z.enum(['band', 'vocal']), memberIds: z.array(id).max(10) }),
+    z.object({
+        type: z.literal('conti.nudge'),
+        deadlineKey,
+        title: z.string().trim().min(1).max(120),
+        serviceAt: z.iso.datetime({ offset: true }),
+        setlistId: z.string().max(200),
+        leaderId: id.nullable(),
+        message: z.string().trim().min(1, '보낼 말을 골라주세요.').max(300),
+        anonymous: z.boolean(),
+    }),
+    z.object({ type: z.literal('conti.eta'), deadlineKey, title: z.string().trim().min(1).max(120), until: z.iso.datetime({ offset: true }), label: z.string().trim().min(1).max(60) }),
+    z.object({ type: z.literal('deadline.settings'), settings: deadlineSettingsSchema }),
+    z.object({ type: z.literal('deadline.override'), deadlineKey, at: z.iso.datetime({ offset: true }).nullable() }),
 ]);
 const stamp = z.string();
 const stateSchema = z.object({
     version: z.literal(1),
-    requests: z.array(z.object({ id, setlistId: z.string(), setlistTitle: z.string(), kind: z.enum(['question', 'reminder', 'change']), body: z.string(), authorId: id, leaderId: id, status: z.enum(['open', 'reviewing', 'resolved']), createdAt: stamp, updatedAt: stamp, replies: z.array(z.object({ id, authorId: id, body: z.string(), createdAt: stamp })) })),
+    requests: z.array(z.object({ id, setlistId: z.string(), setlistTitle: z.string(), kind: z.enum(['question', 'reminder', 'change']), body: z.string(), authorId: id, leaderId: id, additionalLeaderIds: z.array(id).optional(), status: z.enum(['open', 'reviewing', 'resolved']), createdAt: stamp, updatedAt: stamp, replies: z.array(z.object({ id, authorId: id, body: z.string(), createdAt: stamp })), deadlineKey: deadlineKey.optional(), anonymous: z.boolean().optional() })),
     events: z.array(scheduleInput.extend({ id, cancelled: z.boolean(), slots: z.array(z.object({ id, role, memberId: id.nullable(), attendance: z.enum(['pending', 'confirmed', 'absent']), volunteers: z.array(id), invitedAt: stamp.optional(), respondedAt: stamp.optional(), declineReason: z.string().optional(), asked: z.array(id).optional(), passed: z.array(id).optional() })) })),
     alerts: z.array(z.object({ id, eventId: id, slotId: id.nullable(), kind: z.enum(['absence', 'substitute', 'notice']), body: z.string(), authorId: id, createdAt: stamp, resolvedAt: stamp.nullable() })),
-    notifications: z.array(z.object({ id, title: z.string(), body: z.string(), urgent: z.boolean(), target: z.enum(['requests', 'schedule', 'rotation', 'announcements', 'conti']), entityId: id, recipientIds: z.array(id), readBy: z.array(id), createdAt: stamp, slotId: id.optional() })),
+    notifications: z.array(z.object({ id, title: z.string(), body: z.string(), urgent: z.boolean(), target: z.enum(['requests', 'schedule', 'rotation', 'announcements', 'conti', 'deadline']), entityId: deadlineKey, recipientIds: z.array(id), readBy: z.array(id), createdAt: stamp, slotId: id.optional(), groupKey: z.string().optional(), deliverAt: stamp.optional() })),
     rotations: z.array(rotationGroupSchema).optional().default([]),
     blockedDates: z.array(z.object({ memberId: id, date: z.string(), reason: z.string().optional() })).optional().default([]),
     partLeads: z.array(z.object({ part: z.enum(['band', 'vocal']), memberId: id })).optional().default([]),
     announcements: z.array(z.object({ id, title: z.string(), body: z.string(), authorId: id, createdAt: stamp, audience: announcementAudience, recipientIds: z.array(id), requireAck: z.boolean(), acks: z.array(z.object({ userId: id, at: stamp })), remindedAt: stamp.optional(), closedAt: stamp.nullable() })).optional().default([]),
+    deadline: z.object({
+        settings: deadlineSettingsSchema.optional(),
+        overrides: z.array(z.object({ key: deadlineKey, at: stamp })).optional(),
+        etas: z.array(z.object({ key: deadlineKey, until: stamp, label: z.string(), by: id, at: stamp })).optional(),
+        log: z.array(z.object({ id: z.string(), at: stamp, serviceAt: stamp.optional() })).optional(),
+        cancelledNudges: z.array(z.object({ key: deadlineKey, userId: id, until: stamp })).optional(),
+    }).optional(),
 });
 export function parsePlanningState(value: unknown): PlanningState {
     if (value == null) return emptyPlanningState();
@@ -144,8 +169,28 @@ export function planningForViewer(state: PlanningState, members: TeamMember[], u
     const announcer = can(me, policy, 'announce');
     return {
         ...state,
-        requests: state.requests.filter(item => item.authorId === userId || item.leaderId === userId || owner),
-        notifications: state.notifications.filter(item => item.recipientIds.includes(userId)),
+        ...(state.deadline && { deadline: { ...state.deadline, log: undefined, cancelledNudges: state.deadline.cancelledNudges?.filter(item => item.userId === userId) } }),
+        requests: state.requests
+            // 담당이 정해지지 않아 여러 인도자가 함께 받았다면 각자의 요청함에 자기 앞으로 표시합니다.
+            .map(item => item.additionalLeaderIds ? { ...item, leaderId: item.additionalLeaderIds.includes(userId) ? userId : item.leaderId, additionalLeaderIds: undefined } : item)
+            // 콘티 요청(독촉)은 몇 명이 기다리는지 보이도록 열린 것은 팀 모두에게 보이되, 내용은 쓴 사람 · 받는 인도자 · 관리자만 봅니다.
+            .filter(item => item.authorId === userId || item.leaderId === userId || owner || (item.deadlineKey && item.status !== 'resolved'))
+            .map(item => {
+                const involved = item.authorId === userId || item.leaderId === userId || owner;
+                const hidden = involved ? item : { ...item, body: '', replies: [] };
+                // 이름을 숨긴 요청은 받는 인도자 · 관리자에게도 작성자를 보이지 않습니다.
+                if (!item.anonymous || item.authorId === userId) return hidden;
+                return {
+                    ...hidden,
+                    authorId: ANONYMOUS_AUTHOR,
+                    replies: hidden.replies.map(reply => reply.authorId === item.authorId ? { ...reply, authorId: ANONYMOUS_AUTHOR } : reply),
+                };
+            }),
+        // 알림은 받는 사람 본인 것만, 그리고 본인의 수신 · 읽음 정보만 내보냅니다.
+        // 같은 알림을 누가 더 받았는지, 다른 사람이 읽었는지는 보는 사람에게 필요 없는 개인 정보입니다.
+        notifications: state.notifications
+            .filter(item => item.recipientIds.includes(userId))
+            .map(item => ({ ...item, recipientIds: [userId], readBy: item.readBy.includes(userId) ? [userId] : [] })),
         announcements: (state.announcements ?? []).filter(item => announcer || item.authorId === userId || item.recipientIds.includes(userId)),
     };
 }
@@ -173,9 +218,9 @@ export function previewRotationBatchSkips(state: PlanningState, members: TeamMem
 /** 알림을 받고 직접 처리할 수 있는 팀원 — 이름만 올려 둔 명단 자리(미가입)는 알림을 볼 수 없어 빠집니다. */
 const reachable = (members: TeamMember[], memberId: string) => !isPlaceholderMember(memberId) && members.some(member => member.userId === memberId);
 /** 콘티 요청을 받는 사람: 관리자 · 인도자 */
-const leaderIds = (members: TeamMember[]) => members.filter(member => !isPlaceholderMember(member.userId) && (member.permission === 'owner' || member.role === 'leader')).map(member => member.userId);
+export const leaderIds = (members: TeamMember[]) => members.filter(member => !isPlaceholderMember(member.userId) && (member.permission === 'owner' || member.role === 'leader')).map(member => member.userId);
 /** 참석 응답 · 불가일 · 결석(챙길 사람이 없을 때) 소식을 받는 사람: 일정 · 배치 관리 권한자 (팀 권한 설정) */
-const managerIds = (members: TeamMember[], policy: TeamPolicy) => members.filter(member => !isPlaceholderMember(member.userId) && receivesManagerNotices(member, policy)).map(member => member.userId);
+export const managerIds = (members: TeamMember[], policy: TeamPolicy) => members.filter(member => !isPlaceholderMember(member.userId) && receivesManagerNotices(member, policy)).map(member => member.userId);
 
 /** 겹치는 시간에 이 팀원이 이미 서는 다른 일정 (같은 자리는 제외). 없으면 undefined */
 export function clashingEvent(state: PlanningState, event: TeamSchedule, memberId: string, slotId?: string): TeamSchedule | undefined {
@@ -214,16 +259,34 @@ export function substituteOptions(state: PlanningState, members: TeamMember[], e
 }
 
 /** Shared local-demo/server domain rules; the server supplies authenticated identity, roster and team policy. */
-export function applyPlanningCommand(previous: PlanningState, members: TeamMember[], userId: string, input: PlanningCommand | unknown, policy: TeamPolicy = DEFAULT_POLICY): PlanningState {
+export function applyPlanningCommand(previous: PlanningState, members: TeamMember[], userId: string, input: PlanningCommand | unknown, policy: TeamPolicy = DEFAULT_POLICY, clock: Date = new Date(), loadDeadlineDocs?: () => Pick<DeadlineSources, 'setlists' | 'detailsOf'>): PlanningState {
     const actor = members.find(member => member.userId === userId);
     if (!actor) throw new Error('이 팀에 접근할 수 없습니다.');
     const parsed = commandSchema.safeParse(input);
     if (!parsed.success) throw new Error('입력 형식과 필수 항목을 확인해주세요.');
     const command = parsed.data;
+    // 온라인 요청은 저장과 같은 트랜잭션에서 실제 일정·콘티를 다시 읽습니다.
+    // 오래 열린 화면의 마감·담당 정보로 다른 사람에게 요청이 가지 않게 합니다.
+    const target = 'deadlineKey' in command && loadDeadlineDocs
+        ? deadlineTargets({ ...loadDeadlineDocs(), events: previous.events, members, state: previous }).find(item => item.key === command.deadlineKey)
+        : undefined;
+    if ('deadlineKey' in command && loadDeadlineDocs) {
+        if (!target) throw new Error('예배 또는 콘티가 변경됐어요. 새로고침 후 다시 확인해주세요.');
+        if (Date.parse(target.serviceAt) <= clock.getTime()) throw new Error('이미 지난 예배예요.');
+        if (target.status === 'confirmed') throw new Error('이미 확정된 콘티예요.');
+        if (command.type === 'conti.nudge') {
+            if (target.leaderId !== command.leaderId || target.setlistId !== (command.setlistId || null)) throw new Error('담당 인도자 또는 콘티가 변경됐어요. 새로고침 후 다시 확인해주세요.');
+            command.serviceAt = target.serviceAt;
+        }
+        if (command.type !== 'deadline.override') command.title = (target.setlistTitle || target.title).slice(0, 120);
+        const until = command.type === 'conti.eta' ? command.until : command.type === 'deadline.override' ? command.at : null;
+        if (until && Date.parse(until) >= Date.parse(target.serviceAt)) throw new Error('예배 시작 전 시각을 골라주세요.');
+    }
     const state = structuredClone(previous);
+    if (state.deadline?.cancelledNudges) state.deadline.cancelledNudges = state.deadline.cancelledNudges.filter(item => Date.parse(item.until) > clock.getTime());
     state.rotations = state.rotations ?? [];
     state.partLeads = state.partLeads ?? [];
-    const now = new Date().toISOString();
+    const now = clock.toISOString();
     const managers = managerIds(members, policy);
     const manage = () => { if (!canManagePlanning(members, userId, policy)) throw new Error(policy.planningManage === 'admins' ? '팀 관리자만 변경할 수 있습니다.' : '인도자 또는 팀 관리자만 변경할 수 있습니다.'); };
     /** slotId: 알림을 누르면 열릴 배치 자리. includeSelf: 처리한 본인도 확인해야 할 결과(예: 일괄 배정에서 빠진 팀원)일 때 */
@@ -269,6 +332,19 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
     const unconfirmed = (item: TeamAnnouncement) => item.recipientIds.filter(memberId => reachable(members, memberId) && !item.acks.some(ack => ack.userId === memberId));
     /** 자리가 채워지면 부탁 기록은 지웁니다. */
     const clearAsks = (slot: ScheduleSlot) => { delete slot.asked; delete slot.passed; };
+    /** 요청 취소·처리 후에는 보류된 묶음의 제목과 인용문 모두 남은 요청에 맞춥니다. */
+    const refreshNudgeNotice = (key: string) => {
+        const remaining = openNudges(state, key);
+        state.notifications = state.notifications.filter(item => {
+            if (item.groupKey !== `nudge:${key}` || (!item.deliverAt && item.readBy.length)) return true;
+            const related = remaining.filter(request => item.recipientIds.includes(request.leaderId));
+            if (!related.length) return false;
+            const latest = related[0];
+            item.title = nudgeTitle(related, members);
+            item.body = `${latest.setlistTitle} · ${preview(latest.body)}`;
+            return true;
+        });
+    };
     switch (command.type) {
         case 'request.create': {
             if (!leaderIds(members).includes(command.leaderId)) throw new Error('수신할 인도자 또는 관리자를 선택해주세요.');
@@ -289,25 +365,35 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
             const index = state.requests.findIndex(item => item.id === command.requestId);
             if (index === -1) throw new Error('요청을 찾지 못했습니다.');
             const request = state.requests[index];
-            const canDelete = request.authorId === userId || request.leaderId === userId || actor.permission === 'owner';
+            const canDelete = request.authorId === userId || request.leaderId === userId || request.additionalLeaderIds?.includes(userId) || actor.permission === 'owner';
             if (!canDelete) throw new Error('작성자 또는 관리자만 요청을 삭제할 수 있습니다.');
             state.requests.splice(index, 1);
             state.notifications = state.notifications.filter(item => item.entityId !== command.requestId);
+            if (request.deadlineKey) {
+                const until = Date.parse(request.createdAt) + deadlineSettingsOf(state).nudgeCooldownHours * 3600_000;
+                if (until > clock.getTime()) {
+                    const cooldown = { key: request.deadlineKey, userId: request.authorId, until: new Date(until).toISOString() };
+                    state.deadline = { ...state.deadline, cancelledNudges: [...(state.deadline?.cancelledNudges ?? []), cooldown] };
+                }
+                refreshNudgeNotice(request.deadlineKey);
+            }
             break;
         }
         case 'request.reply': case 'request.status': {
             const request = state.requests.find(item => item.id === command.requestId);
             if (!request) throw new Error('요청을 찾지 못했습니다.');
-            const resolver = request.leaderId === userId || actor.permission === 'owner';
+            const recipients = [request.leaderId, ...(request.additionalLeaderIds ?? [])];
+            const resolver = recipients.includes(userId) || actor.permission === 'owner';
             if (command.type === 'request.status') {
                 if (!resolver) throw new Error('수신 인도자 또는 관리자만 처리 상태를 변경할 수 있습니다.');
                 request.status = command.status;
-                notify([request.authorId, request.leaderId], '콘티 요청 상태 변경', request.setlistTitle, 'requests', request.id);
+                if (request.deadlineKey && command.status === 'resolved') refreshNudgeNotice(request.deadlineKey);
+                notify([request.authorId, ...recipients], '콘티 요청 상태 변경', request.setlistTitle, 'requests', request.id);
             } else {
                 if (!resolver && request.authorId !== userId) throw new Error('이 요청에 답변할 수 없습니다.');
                 if (request.replies.length >= 100) throw new Error('답변 한도에 도달했습니다.');
                 request.replies.push({ id: createClientId(), authorId: userId, body: command.body, createdAt: now });
-                notify([request.authorId, request.leaderId], '콘티 요청에 답변이 왔어요', `${request.setlistTitle} · ${command.body}`, 'requests', request.id);
+                notify([request.authorId, ...recipients], '콘티 요청에 답변이 왔어요', `${request.setlistTitle} · ${command.body}`, 'requests', request.id);
             }
             request.updatedAt = now;
             break;
@@ -358,12 +444,22 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
         case 'event.updateSetlist': {
             manage();
             const event = eventById(command.eventId);
+            if (command.linkSnapshot) {
+                const { startsAt, worshipDate } = command.linkSnapshot;
+                const setlist = loadDeadlineDocs?.().setlists.find(item => item.id === command.setlistId);
+                if (!setlist || Date.parse(setlist.worship_date) !== Date.parse(worshipDate) || setlist.title.trim().slice(0, 120) !== command.setlistTitle) {
+                    throw new Error('콘티가 바뀌었거나 아직 팀에 저장되지 않았어요. 보관함에서 다시 연결해주세요.');
+                }
+                if (event.kind !== 'worship' || Date.parse(event.startsAt) !== Date.parse(startsAt) || Date.parse(event.startsAt) <= clock.getTime()) {
+                    throw new Error('예배 시간이 바뀌었거나 이미 시작했어요. 연결할 예배를 다시 골라주세요.');
+                }
+            }
             event.setlistTitle = command.setlistTitle;
             if (command.setlistSongs !== undefined) event.setlistSongs = command.setlistSongs;
             if (command.setlistId !== undefined) event.setlistId = command.setlistId;
             if (command.notifyDuty !== false) {
                 const dutyMemberIds = event.slots.map(s => s.memberId).filter((mid): mid is string => Boolean(mid));
-                const recipients = dutyMemberIds.length > 0 ? dutyMemberIds : everyone;
+                const recipients = command.linkSnapshot ? setlistDutyIds(event, userId) : dutyMemberIds.length > 0 ? dutyMemberIds : everyone;
                 const songsSummary = event.setlistSongs?.length ? ` (${event.setlistSongs.length}곡)` : '';
                 notify(
                     recipients,
@@ -1047,6 +1143,85 @@ export function applyPlanningCommand(previous: PlanningState, members: TeamMembe
             const idx = state.blockedDates.findIndex(b => b.memberId === userId && b.date === command.date);
             if (idx === -1) throw new Error('등록된 불가일이 아닙니다.');
             state.blockedDates.splice(idx, 1);
+            break;
+        }
+        case 'conti.nudge': {
+            const settings = deadlineSettingsOf(state);
+            const at = clock.getTime();
+            if (!settings.enabled) throw new Error('이 팀은 콘티 마감 알림을 쓰지 않아요.');
+            if (command.leaderId === userId) throw new Error('본인이 담당하는 콘티에는 요청할 수 없어요.');
+            if (command.anonymous && !settings.allowAnonymous) throw new Error('이 팀은 이름을 숨긴 요청을 받지 않아요.');
+            if (Date.parse(command.serviceAt) <= at) throw new Error('이미 지난 예배예요.');
+            const due = state.deadline?.overrides?.find(item => item.key === command.deadlineKey)?.at ?? deadlineAt(command.serviceAt, settings.rule);
+            if (!settings.nudgeBeforeDeadline && at < Date.parse(due)) throw new Error(`콘티 마감(${planningDate(due)}) 후에 요청할 수 있어요.`);
+            const eta = activeEta(state, command.deadlineKey, at);
+            if (eta) throw new Error(`인도자가 알려준 예정 시간(${planningDate(eta.until)})까지 기다려 주세요.`);
+            const again = nudgeAvailableAt(state, command.deadlineKey, userId, at);
+            if (again !== null) throw new Error(`${planningDate(new Date(again).toISOString())}부터 다시 요청할 수 있어요.`);
+            const leaders = (command.leaderId && reachable(members, command.leaderId) ? [command.leaderId] : leaderIds(members)).filter(leader => leader !== userId);
+            if (!leaders.length) throw new Error('요청을 받을 인도자가 없어요.');
+            // 재요청은 이전 대화를 남기되 한 사람이 여러 명으로 집계되지 않도록 이전 요청을 마칩니다.
+            for (const previous of openNudges(state, command.deadlineKey)) {
+                if (previous.authorId !== userId) continue;
+                previous.status = 'resolved';
+                previous.updatedAt = now;
+            }
+            if (state.requests.length >= 300) {
+                const pruneIndex = state.requests.findLastIndex(item => item.status === 'resolved');
+                if (pruneIndex === -1) throw new Error('요청 보관 한도에 도달했습니다.');
+                state.requests.splice(pruneIndex, 1);
+            }
+            state.requests.unshift({
+                id: createClientId(), setlistId: command.setlistId, setlistTitle: command.title, kind: 'reminder', body: command.message,
+                authorId: userId, leaderId: leaders[0], status: 'open', createdAt: now, updatedAt: now, replies: [],
+                ...(leaders.length > 1 ? { additionalLeaderIds: leaders.slice(1) } : {}),
+                deadlineKey: command.deadlineKey, ...(command.anonymous ? { anonymous: true } : {}),
+            });
+            // 인도자 알림은 요청 간격 안에서 하나로 묶어, 새 요청이 오면 제목만 고쳐 씁니다 (알림이 쌓이지 않게).
+            const groupKey = `nudge:${command.deadlineKey}`;
+            const title = nudgeTitle(openNudges(state, command.deadlineKey), members);
+            // 팀 소식은 첫 ' · ' 뒤를 인용으로 보여 줍니다 (components/conti/planningBridge quoteFromNotice).
+            const text = `${command.title} · ${preview(command.message)}`;
+            const bundle = state.notifications.find(item => item.groupKey === groupKey && leaders.length === item.recipientIds.length
+                && leaders.every(leader => item.recipientIds.includes(leader) && !item.readBy.includes(leader))
+                && (item.deliverAt || at - Date.parse(item.createdAt) < settings.nudgeCooldownHours * 60 * 60 * 1000));
+            if (bundle) { bundle.title = title; bundle.body = text; break; }
+            notify(leaders, title, text, 'deadline', command.deadlineKey);
+            const created = state.notifications[0];
+            if (created?.createdAt === now && created.title === title) {
+                created.groupKey = groupKey;
+                if (settings.quietHours && inQuietHours(at)) created.deliverAt = new Date(afterQuietHours(at)).toISOString();
+            }
+            break;
+        }
+        case 'conti.eta': {
+            const settings = deadlineSettingsOf(state);
+            const at = clock.getTime();
+            const nudges = openNudges(state, command.deadlineKey);
+            if (target?.leaderId !== userId && !nudges.some(item => item.leaderId === userId) && !leaderIds(members).includes(userId) && !canManagePlanning(members, userId, policy)) throw new Error('인도자 또는 관리자만 예정 시간을 알릴 수 있어요.');
+            if (!settings.enabled) throw new Error('이 팀은 콘티 마감 알림을 쓰지 않아요.');
+            if (Date.parse(command.until) <= at) throw new Error('지금 이후 시각을 골라주세요.');
+            const etas = (state.deadline?.etas ?? []).filter(item => item.key !== command.deadlineKey && Date.parse(item.until) > at);
+            state.deadline = { ...state.deadline, etas: [...etas, { key: command.deadlineKey, until: command.until, label: command.label, by: userId, at: now }].slice(-50) };
+            for (const nudge of nudges) {
+                if (nudge.replies.length < 100) nudge.replies.push({ id: createClientId(), authorId: userId, body: `예정 시간 · ${command.label} (${planningDate(command.until)})`, createdAt: now });
+                nudge.status = 'reviewing';
+                nudge.updatedAt = now;
+            }
+            notify(nudges.map(item => item.authorId), `${actor.name}님이 예정 시간을 알려줬어요`, `${command.title} · ${command.label} (예정 ${planningDate(command.until)})`, 'deadline', command.deadlineKey);
+            const created = state.notifications[0];
+            if (created?.createdAt === now && settings.quietHours && inQuietHours(at) && created.title.endsWith('예정 시간을 알려줬어요')) created.deliverAt = new Date(afterQuietHours(at)).toISOString();
+            break;
+        }
+        case 'deadline.settings': {
+            if (actor.permission !== 'owner') throw new Error('팀 관리자만 콘티 마감 설정을 바꿀 수 있어요.');
+            state.deadline = { ...state.deadline, settings: command.settings };
+            break;
+        }
+        case 'deadline.override': {
+            if (!leaderIds(members).includes(userId) && !canManagePlanning(members, userId, policy)) throw new Error('인도자 또는 관리자만 마감을 바꿀 수 있어요.');
+            const overrides = (state.deadline?.overrides ?? []).filter(item => item.key !== command.deadlineKey);
+            state.deadline = { ...state.deadline, overrides: command.at ? [...overrides, { key: command.deadlineKey, at: command.at }].slice(-100) : overrides };
             break;
         }
     }

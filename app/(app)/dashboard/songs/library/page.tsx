@@ -7,6 +7,8 @@ import { supabase } from '@/lib/supabase';
 import LibraryTeamWorkspace from '@/components/library/LibraryTeamWorkspace';
 import { getViewer } from '@/lib/server/viewer';
 import { can } from '@/lib/permissions';
+import { LIBRARY_DENIAL_MESSAGES } from '@/lib/legacyAccess';
+import { libraryMutationAccess } from '@/lib/server/legacyAccess';
 
 export const metadata: Metadata = {
     title: '곡 보관함',
@@ -24,7 +26,7 @@ const successMessages: Record<string, string> = {
 };
 
 const errorMessages: Record<string, string> = {
-    'missing-song-id': 'Song target is missing.',
+    'missing-song-id': '곡을 선택해 주세요.',
     'missing-song-title': '곡명이 필요합니다.',
     'invalid-bpm': 'BPM은 20~300 사이 정수로 입력해주세요.',
     'backend-unavailable': '서버 저장 연결이 없습니다. 브라우저 프로토타입 모드에서 저장해주세요.',
@@ -38,6 +40,8 @@ const errorMessages: Record<string, string> = {
     'invalid-worship-date': '예배 일시 형식이 올바르지 않습니다.',
     'create-setlist': '콘티를 저장하지 못했습니다. Supabase 권한을 확인해주세요.',
     'duplicate-setlist': '콘티를 복제하지 못했습니다. Supabase 권한을 확인해주세요.',
+    // 서버 액션 권한 확인(actions/libraryActions → lib/legacyAccess)에서 거부된 경우
+    ...LIBRARY_DENIAL_MESSAGES,
 };
 
 export default async function SongArchivePage({ searchParams }: LibraryPageProps) {
@@ -47,6 +51,10 @@ export default async function SongArchivePage({ searchParams }: LibraryPageProps
     const onlineTeams = viewer ? viewer.teams.map(team => ({ id: team.id, name: team.name })) : [];
     const createdKey = getParam(params.created);
     const errorKey = getParam(params.error);
+    // Supabase 가 연결돼 있고 온라인 팀이 없으면 예전 Supabase 저장 폼(서버 액션)이 보입니다. 이 사람이 이 팀을 바꿀 수 없으면
+    // (lib/legacyAccess canMutateLibrary — 지금은 데모 팀이라 항상 거부) 누를 때마다 실패하는 버튼 대신 그 안내를 보여 줍니다.
+    const legacyAccess = hasSupabase && !onlineTeams.length ? await libraryMutationAccess(DEMO_TEAM_ID) : null;
+    const legacyDenied = legacyAccess && !legacyAccess.ok ? legacyAccess.reason : null;
 
     return (
         <>
@@ -55,8 +63,19 @@ export default async function SongArchivePage({ searchParams }: LibraryPageProps
 
                 {createdKey && successMessages[createdKey] && <Notice tone="success">{successMessages[createdKey]}</Notice>}
                 {errorKey && errorMessages[errorKey] && <Notice tone="error">{errorMessages[errorKey]}</Notice>}
+                {legacyDenied && legacyDenied !== errorKey && <Notice>{errorMessages[legacyDenied]}</Notice>}
 
-                <LibraryTeamWorkspace initialSongs={withoutMusicXml(songs)} initialSetlists={setlists} teamId={DEMO_TEAM_ID} hasBackend={hasSupabase} onlineTeams={onlineTeams} onlineTeamId={viewer?.team?.id} canEditConti={viewer?.member ? can(viewer.member, viewer.policy, 'contiEdit') : true} />
+                <LibraryTeamWorkspace
+                    initialSongs={withoutMusicXml(songs)}
+                    initialSetlists={setlists}
+                    teamId={DEMO_TEAM_ID}
+                    hasBackend={hasSupabase}
+                    onlineTeams={onlineTeams}
+                    onlineTeamId={viewer?.team?.id}
+                    canEditConti={viewer?.member ? can(viewer.member, viewer.policy, 'contiEdit') : true}
+                    canManageSchedule={viewer?.member ? can(viewer.member, viewer.policy, 'planningManage') : !hasSupabase}
+                    canEdit={legacyDenied ? false : undefined}
+                />
             </div>
         </>
     );

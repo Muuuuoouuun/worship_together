@@ -347,14 +347,13 @@ export default function LivePreview({ initialControl, showBar, scene }: { initia
             setPage: (page) => setState((current) => ({ ...current, page: Math.max(1, page) })),
             setBpm: (bpm) => setState((current) => ({ ...current, bpm })),
             sendCue,
-            ack: (toastId) =>
+            ack: (entryId) =>
                 setState((current) => {
-                    const toast = current.toasts.find((item) => item.id === toastId);
                     return {
                         ...current,
-                        toasts: current.toasts.map((item) => (item.id === toastId ? { ...item, acked: true } : item)),
+                        toasts: current.toasts.map((item) => ((item.cueEntryId ?? item.id) === entryId ? { ...item, acked: true } : item)),
                         cues: current.cues.map((item) =>
-                            toast?.cueEntryId === item.id && !item.ackedByMe ? { ...item, ackedByMe: true, acks: [...item.acks, { userId: ME_ID, name: ME.name }] } : item,
+                            entryId === item.id && item.forMe && !item.ackedByMe ? { ...item, ackedByMe: true, acks: [...item.acks, { userId: ME_ID, name: ME.name }] } : item,
                         ),
                     };
                 }),
@@ -463,7 +462,7 @@ export default function LivePreview({ initialControl, showBar, scene }: { initia
     ];
 
     return (
-        <div className="flex h-dvh flex-col bg-background">
+        <div data-wt-offline="guest" className="flex h-dvh flex-col bg-background">
             {showBar ? (
                 <section aria-label="연습 화면 · 실제 팀에 전송되지 않음" className="shrink-0">
                 <div role="toolbar" aria-label="미리보기 상황 흉내" className="flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2 text-xs [scrollbar-width:none]">

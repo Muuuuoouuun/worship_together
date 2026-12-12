@@ -41,9 +41,9 @@ export default async function TeamPage({ searchParams }: {
                         <h2 id="team-start" className="mt-4 text-[17px] font-semibold tracking-tight text-foreground">
                             링크 하나로 함께 시작해요
                         </h2>
-                        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">구글·네이버로 로그인하면 팀을 만들고, 초대받은 팀원과 역할을 같은 공간에서 확인할 수 있습니다.</p>
+                        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">로그인하면 팀을 만들고, 초대받은 팀원과 역할을 한곳에서 확인할 수 있습니다.</p>
                         <ol className="mt-5 space-y-3">
-                            {['로그인하고 팀 만들기', '카카오톡·링크로 초대하기', '팀원 참여 후 역할 나누기'].map((text, index) => (
+                            {['로그인하고 팀 만들기', '코드나 링크로 초대하기', '팀원 참여 후 역할 나누기'].map((text, index) => (
                                 <li key={text} className="flex items-center gap-3 text-[15px] text-foreground">
                                     <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-card text-xs font-semibold tabular-nums text-foreground ring-1 ring-border">{index + 1}</span>
                                     {text}

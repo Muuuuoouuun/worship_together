@@ -87,7 +87,7 @@ export default function LiveDesktop({
     return (
         <div className="@container relative flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
             {/* ── 위: 한 줄 상태 ── */}
-            <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border pl-3 pr-4 @min-[1200px]:gap-4 @min-[1200px]:pr-5">
+            <header className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] @min-[1200px]:gap-4 @min-[1200px]:pr-[max(1.25rem,env(safe-area-inset-right))]">
                 <button
                     type="button"
                     inert={locked}
@@ -102,7 +102,7 @@ export default function LiveDesktop({
                 <div className="flex min-w-0 items-center gap-3">
                     <h2 className="min-w-0 truncate text-[22px] font-semibold tracking-tight">{song.title}</h2>
                     <span className="inline-flex h-7 shrink-0 items-center border-l border-border pl-3 text-sm font-semibold">Key {keyText(song.key)}</span>
-                    <TempoBeat bpm={model.bpm} meter={song.meter} desktop />
+                    <TempoBeat bpm={model.bpm} meter={song.meter} desktop resetKey={pos.beatKey} showBlink={!pulse} />
                 </div>
                 <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
                     {pos.songIndex + 1} / {model.songs.length}곡

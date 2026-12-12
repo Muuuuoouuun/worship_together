@@ -1,8 +1,12 @@
 import type Database from 'better-sqlite3';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import { can } from '../permissions';
+import { sanitizeSetlistDetails } from '../setlistDetailsStorage';
 import type { TeamIdentity } from '../../types/team';
 import type { TeamRepository } from './teamRepository';
 import type { TeamEvents } from './teamEvents';
+import { writeTransaction } from './sqliteRetry';
 
 /*
  * 팀 공유 자료. 온라인 팀의 콘티 · 곡 보관함 · 송폼 · 곡 링크는 서버가 원본이고, 각 기기의 브라우저 저장소는 사본입니다.
@@ -41,25 +45,54 @@ export function classifyDocKey(teamId: string, key: string): TeamDocKind | null 
     return null;
 }
 
-type Comment = { id?: unknown };
+const addedComment = z.strictObject({
+    id: z.string().min(1).max(80),
+    songId: z.string().min(1).max(200),
+    author: z.string().min(1).max(40),
+    text: z.string().max(300).refine(value => value.trim().length > 0),
+    createdAt: z.iso.datetime({ offset: true }),
+});
 
-/** 편집 권한이 없는 팀원은 콘티 세부 정보에 코멘트만 더할 수 있습니다 (다른 부분 · 남의 코멘트는 그대로여야 함). */
-function onlyAddsComments(before: string | null, after: string): boolean {
+function metadata(doc: Record<string, unknown>) {
+    const fields = { ...doc };
+    delete fields.comments;
+    delete fields.updatedAt;
+    return fields;
+}
+
+/** 코멘트만 추가할 때는 기존 콘티를 그대로 두고 새 코멘트만 붙입니다. */
+function appendComments(before: string | null, after: string, teamId: string, key: string, author: string): string | null {
     try {
-        const next = JSON.parse(after) as Record<string, unknown>;
-        const nextComments = Array.isArray(next.comments) ? next.comments as Comment[] : [];
-        const strip = (value: Record<string, unknown>) => JSON.stringify({ ...value, comments: undefined, updatedAt: undefined });
-        if (!before) {
-            const overrides = next.overrides && typeof next.overrides === 'object' ? Object.keys(next.overrides as object) : [];
-            return overrides.length === 0 && !next.owner && !next.status;
+        const setlistId = decodeURIComponent(key.slice(`worship:setlist-details:v1:${encodeURIComponent(teamId)}:`.length));
+        const prev = before ? JSON.parse(before) : { teamId, setlistId, overrides: {} };
+        const next = JSON.parse(after);
+        if (!prev || !next || !Array.isArray(next.comments) || next.comments.length > 300) return null;
+        const previous = prev.comments ?? [];
+        if (!Array.isArray(previous) || next.comments.length <= previous.length) return null;
+        if (next.updatedAt !== undefined && (typeof next.updatedAt !== 'string' || !Number.isFinite(Date.parse(next.updatedAt)))) return null;
+        // 읽을 때 빈 메모 등이 null 로 채워집니다. 서버 원본을 읽은 결과만 비교 대상으로
+        // 허용합니다. 제출본을 정리하면 잘못된 BPM이나 새 필드가 사라져 편집을 놓칠 수 있습니다.
+        const submitted = metadata(next);
+        if (!isDeepStrictEqual(metadata(prev), submitted)) {
+            const view = sanitizeSetlistDetails(prev, teamId, setlistId);
+            if (!view || !isDeepStrictEqual(metadata(JSON.parse(JSON.stringify(view))), submitted)) return null;
         }
-        const prev = JSON.parse(before) as Record<string, unknown>;
-        if (strip(prev) !== strip(next)) return false;
-        const prevComments = Array.isArray(prev.comments) ? prev.comments as Comment[] : [];
-        const kept = new Map(nextComments.map((comment) => [comment.id, JSON.stringify(comment)]));
-        return prevComments.every((comment) => kept.get(comment.id) === JSON.stringify(comment)) && nextComments.length >= prevComments.length;
+        const remaining = new Map<string, unknown>();
+        for (const comment of next.comments) {
+            if (typeof comment?.id !== 'string' || remaining.has(comment.id)) return null;
+            remaining.set(comment.id, comment);
+        }
+        for (const comment of previous) {
+            if (!isDeepStrictEqual(remaining.get(comment.id), comment)) return null;
+            remaining.delete(comment.id);
+        }
+        for (const item of remaining.values()) {
+            const parsed = addedComment.safeParse(item);
+            if (!parsed.success || parsed.data.author !== author) return null;
+        }
+        return JSON.stringify({ ...prev, comments: [...previous, ...remaining.values()], updatedAt: next.updatedAt ?? prev.updatedAt });
     } catch {
-        return false;
+        return null;
     }
 }
 
@@ -110,29 +143,39 @@ export class TeamDocs {
      * 그 사이 다른 사람이 저장했으면 저장하지 않고 서버 문서를 돌려줍니다 — 기기가 합친 뒤 다시 올립니다.
      */
     put(teamId: string, user: TeamIdentity, key: string, json: unknown, baseVersion: unknown): PutResult {
-        const member = this.member(teamId, user.id);
+        this.member(teamId, user.id);
         const kind = classifyDocKey(teamId, key);
         if (!kind) return { ok: false, conflict: null, error: '이 팀의 자료가 아닙니다.' };
         if (typeof json !== 'string' || json.length > (kind === 'sheet' ? MAX_SHEET_BYTES : MAX_DOC_BYTES)) return { ok: false, conflict: null, error: kind === 'sheet' ? '악보가 너무 큽니다. 페이지 수를 줄여 주세요.' : '자료가 너무 큽니다.' };
         try { JSON.parse(json); } catch { return { ok: false, conflict: null, error: '자료 형식이 올바르지 않습니다.' }; }
-        return this.db.transaction((): PutResult => {
+        // 저장은 BEGIN IMMEDIATE 트랜잭션 하나로 하고, 소식 · 알림(afterSave)은 커밋한 뒤에 보냅니다 —
+        // 되돌려진 저장의 소식이 다른 화면에 가지 않고, 잠금 충돌로 다시 시도해도 소식이 두 번 나가지 않습니다.
+        const outcome = writeTransaction(this.db, (): { result: PutResult; saved?: { version: number; before: string | null; after: string; name: string } } => {
+            const member = this.member(teamId, user.id);
             const current = this.db.prepare('SELECT doc_key AS key, kind, json, version, updated_at AS updatedAt, updated_by_name AS updatedByName FROM online_docs WHERE team_id = ? AND doc_key = ?').get(teamId, key) as TeamDoc | undefined;
-            if ((current?.version ?? 0) !== (Number(baseVersion) || 0)) return { ok: false, conflict: current ?? null };
-            if (current?.json === json) return { ok: true, version: current.version };
+            if ((current?.version ?? 0) !== (Number(baseVersion) || 0)) return { result: { ok: false, conflict: current ?? null } };
+            if (current?.json === json) return { result: { ok: true, version: current.version } };
             const policy = this.teams.policy(teamId);
-            const allowed = can(member, policy, 'contiEdit') || (kind === 'setlist-details' && onlyAddsComments(current?.json ?? null, json));
-            if (!allowed) return { ok: false, conflict: current ?? null, error: '콘티를 편집할 권한이 없습니다. 코멘트는 남길 수 있어요.', denied: true };
+            const comment = kind === 'setlist-details' ? appendComments(current?.json ?? null, json, teamId, key, member.name) : null;
+            if (comment === null && !can(member, policy, 'contiEdit')) return { result: { ok: false, conflict: current ?? null, error: '콘티를 편집할 권한이 없습니다. 코멘트는 남길 수 있어요.', denied: true } };
+            const after = comment ?? json;
+            if (comment && after.length > MAX_DOC_BYTES) return { result: { ok: false, conflict: null, error: '자료가 너무 큽니다.' } };
             const sheets = kind === 'sheet';
             const total = (this.db.prepare(`SELECT coalesce(sum(length(json)), 0) AS n FROM online_docs WHERE team_id = ? AND doc_key <> ? AND kind ${sheets ? '=' : '<>'} 'sheet'`).get(teamId, key) as { n: number }).n;
-            if (total + json.length > (sheets ? MAX_TEAM_SHEET_BYTES : MAX_TEAM_BYTES)) return { ok: false, conflict: null, error: '팀 저장 공간이 가득 찼습니다.' };
+            if (total + after.length > (sheets ? MAX_TEAM_SHEET_BYTES : MAX_TEAM_BYTES)) return { result: { ok: false, conflict: null, error: '팀 저장 공간이 가득 찼습니다.' } };
             const version = (this.db.prepare('SELECT coalesce(max(version), 0) + 1 AS v FROM online_docs WHERE team_id = ?').get(teamId) as { v: number }).v;
             const now = new Date().toISOString();
             this.db.prepare(`INSERT INTO online_docs(team_id, doc_key, kind, json, version, updated_at, updated_by, updated_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(team_id, doc_key) DO UPDATE SET json = excluded.json, version = excluded.version, updated_at = excluded.updated_at, updated_by = excluded.updated_by, updated_by_name = excluded.updated_by_name`)
-                .run(teamId, key, kind, json, version, now, user.id, member.name);
-            this.events.publish(teamId, 'docs.changed', { key, kind, version, by: user.id, byName: member.name });
-            try { this.afterSave?.({ teamId, user: { id: user.id, name: member.name }, key, kind, before: current?.json ?? null, after: json }); } catch (error) { console.error('[docs] afterSave', error); }
-            return { ok: true, version };
-        })();
+                .run(teamId, key, kind, after, version, now, user.id, member.name);
+            return { result: { ok: true, version }, saved: { version, before: current?.json ?? null, after, name: member.name } };
+        });
+        if (outcome.saved) {
+            const { version, before, after, name } = outcome.saved;
+            // 저장은 이미 끝났으므로 소식을 못 보내도 저장 실패로 알리지 않습니다 (다른 기기는 다음 동기화 때 받아 갑니다).
+            try { this.events.publish(teamId, 'docs.changed', { key, kind, version, by: user.id, byName: name }); } catch (error) { console.error('[docs] event', error); }
+            try { this.afterSave?.({ teamId, user: { id: user.id, name }, key, kind, before, after }); } catch (error) { console.error('[docs] afterSave', error); }
+        }
+        return outcome.result;
     }
 }

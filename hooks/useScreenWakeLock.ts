@@ -1,112 +1,95 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-
-type WakeLockSentinelLike = {
-    released: boolean;
-    release: () => Promise<void>;
-    addEventListener: (type: 'release', listener: () => void) => void;
-    removeEventListener: (type: 'release', listener: () => void) => void;
-};
-
-type NavigatorWithWakeLock = Navigator & {
-    wakeLock?: {
-        request: (type: 'screen') => Promise<WakeLockSentinelLike>;
-    };
-};
+import { useCallback, useState, useSyncExternalStore } from 'react';
 
 export type WakeLockStatus = 'idle' | 'active' | 'unsupported' | 'error';
 
-export function useScreenWakeLock(initialEnabled = true) {
-    const [enabled, setEnabled] = useState(initialEnabled);
-    const [status, setStatus] = useState<WakeLockStatus>('idle');
-    const sentinelRef = useRef<WakeLockSentinelLike | null>(null);
+type Lock = Pick<WakeLockSentinel, 'released' | 'release'> & {
+    addEventListener(type: 'release', handler: () => void): void;
+    removeEventListener(type: 'release', handler: () => void): void;
+};
 
-    const isSupported =
-        typeof navigator !== 'undefined' &&
-        'wakeLock' in navigator &&
-        Boolean((navigator as NavigatorWithWakeLock).wakeLock);
+const unsupported = () => false;
+const supported = () => typeof navigator !== 'undefined' && typeof navigator.wakeLock?.request === 'function';
+const noSubscription = () => () => {};
+const idle = (): WakeLockStatus => 'idle';
 
-    const releaseLock = useCallback(async () => {
-        if (sentinelRef.current) {
+/** One owner for this screen. A late permission response must not keep a closed screen awake. */
+export function screenWakeLock(request: () => Promise<Lock>, page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>) {
+    let status: WakeLockStatus = 'idle';
+    const listeners = new Set<() => void>();
+    const change = (next: WakeLockStatus) => {
+        status = next;
+        listeners.forEach(listener => listener());
+    };
+    let stop: (() => void) | undefined;
+
+    function start() {
+        let disposed = false;
+        let requesting = false;
+        let lock: Lock | undefined;
+        function released() {
+            lock?.removeEventListener('release', released);
+            lock = undefined;
+            change('idle');
+        }
+        async function acquire() {
+            if (disposed || requesting || page.visibilityState !== 'visible' || (lock && !lock.released)) return;
+            requesting = true;
             try {
-                await sentinelRef.current.release();
+                const result = await request();
+                if (disposed || page.visibilityState !== 'visible') {
+                    await result.release();
+                    return;
+                }
+                lock?.removeEventListener('release', released);
+                lock = result;
+                if (lock.released) return released();
+                lock.addEventListener('release', released);
+                change('active');
             } catch {
-                // Ignore release errors
+                if (!disposed) change('error');
             } finally {
-                sentinelRef.current = null;
-                setStatus('idle');
+                requesting = false;
             }
         }
-    }, []);
-
-    const requestLock = useCallback(async () => {
-        if (!isSupported) {
-            setStatus('unsupported');
-            return;
-        }
-
-        try {
-            const nav = navigator as NavigatorWithWakeLock;
-            if (!nav.wakeLock) return;
-
-            // 이미 활성 상태라면 재요청하지 않음
-            if (sentinelRef.current && !sentinelRef.current.released) {
-                setStatus('active');
-                return;
-            }
-
-            const lock = await nav.wakeLock.request('screen');
-            sentinelRef.current = lock;
-            setStatus('active');
-
-            lock.addEventListener('release', () => {
-                sentinelRef.current = null;
-                setStatus('idle');
-            });
-        } catch (err) {
-            console.warn('[useScreenWakeLock] Failed to acquire screen wake lock:', err);
-            setStatus('error');
-        }
-    }, [isSupported]);
-
-    useEffect(() => {
-        if (!isSupported) {
-            setStatus('unsupported');
-            return;
-        }
-
-        if (enabled) {
-            void requestLock();
-        } else {
-            void releaseLock();
-        }
-
-        const handleVisibilityChange = () => {
-            if (document.visibilityState === 'visible' && enabled) {
-                void requestLock();
-            }
-        };
-
-        document.addEventListener('visibilitychange', handleVisibilityChange);
-
+        page.addEventListener('visibilitychange', acquire);
+        void acquire();
         return () => {
-            document.removeEventListener('visibilitychange', handleVisibilityChange);
-            void releaseLock();
+            disposed = true;
+            page.removeEventListener('visibilitychange', acquire);
+            lock?.removeEventListener('release', released);
+            if (lock && !lock.released) void lock.release().catch(() => {});
+            status = 'idle';
         };
-    }, [enabled, isSupported, requestLock, releaseLock]);
-
-    const enable = useCallback(() => setEnabled(true), []);
-    const disable = useCallback(() => setEnabled(false), []);
-    const toggle = useCallback(() => setEnabled((prev) => !prev), []);
+    }
 
     return {
-        isSupported,
-        isActive: status === 'active',
-        status,
-        enabled,
-        enable,
-        disable,
-        toggle,
+        snapshot: () => status,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            if (listeners.size === 1) stop = start();
+            return () => {
+                listeners.delete(listener);
+                if (!listeners.size) {
+                    stop?.();
+                    stop = undefined;
+                }
+            };
+        },
     };
+}
+
+export function useScreenWakeLock(initialEnabled = true) {
+    const [enabled, setEnabled] = useState(initialEnabled);
+    const isSupported = useSyncExternalStore(noSubscription, supported, unsupported);
+    const [lock] = useState(() => typeof document === 'undefined' ? null :
+        screenWakeLock(() => navigator.wakeLock.request('screen'), document));
+    const active = enabled && isSupported ? lock : null;
+    const snapshot = useSyncExternalStore(active?.subscribe ?? noSubscription, active?.snapshot ?? idle, idle);
+    const status = isSupported ? snapshot : 'unsupported';
+    const enable = useCallback(() => setEnabled(true), []);
+    const disable = useCallback(() => setEnabled(false), []);
+    const toggle = useCallback(() => setEnabled(previous => !previous), []);
+    return { isSupported, isActive: status === 'active', status, enabled, enable, disable, toggle };
 }

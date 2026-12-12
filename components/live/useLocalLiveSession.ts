@@ -92,7 +92,7 @@ export function useLocalLiveSession(detail: SessionDetail, { exitHref = '/dashbo
             if (!message || message.from === tabId.current) return;
             if (message.type === 'state') setState(message.state);
             if (message.type === 'cue') {
-                const cue = { ...message.cue, fromMe: false, forMe: true };
+                const cue = { ...message.cue, fromMe: false, fromName: '다른 탭', forMe: true };
                 setCues((current) => [cue, ...current].slice(0, 40));
                 setToasts((current) => [{
                     id: `cue-${cue.id}`, cueEntryId: cue.id, kind: cue.target === 'all' ? 'cue-all' as const : 'cue-role' as const, tone: 'cue' as const, urgency: 'high' as const,
@@ -155,7 +155,10 @@ export function useLocalLiveSession(detail: SessionDetail, { exitHref = '/dashbo
             }, ...current].slice(0, 6));
             return true;
         },
-        ack: (id) => setToasts((current) => current.map((toast) => (toast.id === id ? { ...toast, acked: true, ttl: 1200, createdAt: Date.now() } : toast))),
+        ack: (id) => {
+            setCues((current) => current.map((cue) => cue.id === id && cue.forMe ? { ...cue, ackedByMe: true } : cue));
+            setToasts((current) => current.map((toast) => (toast.cueEntryId === id ? { ...toast, acked: true, ttl: 1200, createdAt: Date.now() } : toast)));
+        },
         dismiss,
         action: (id) => {
             dismiss(id);

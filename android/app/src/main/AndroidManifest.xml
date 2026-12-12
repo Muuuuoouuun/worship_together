@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -22,6 +26,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Android App Links: 초대 · 세션 · 라이브 · 대시보드 링크와 앱 로그인 복귀(/auth/app-return)를 앱에서 엽니다.
+                 호스트는 app/build.gradle 의 appLinkHost (APP_LINK_HOST). 검증 절차: docs/android-app-links.md
+                 경로는 lib/nativeNav.ts 의 APP_LINK_PATH_PREFIXES 와 맞춥니다. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="${appLinkHost}" />
+                <data android:pathPrefix="/invite/" />
+                <data android:pathPrefix="/session/" />
+                <data android:pathPrefix="/live/" />
+                <data android:pathPrefix="/dashboard" />
+                <data android:pathPrefix="/auth/app-return" />
+            </intent-filter>
+
         </activity>
 
         <provider
@@ -35,9 +55,4 @@
         </provider>
     </application>
 
-    <!-- Permissions -->
-
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

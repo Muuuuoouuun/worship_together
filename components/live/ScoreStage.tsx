@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { FileMusic } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { sectionIndexOf, type LivePosition } from './derive';
+import type { LivePosition } from './derive';
 import type { LiveScreenHandlers, LiveScreenModel } from './model';
 
 /*
@@ -42,7 +42,7 @@ export default function ScoreStage({
     className?: string;
 }) {
     const { song, songIndex } = pos;
-    const control = model.canControl;
+    const control = model.canControl && !locked && !model.ended;
     // 뷰어의 곡 목록은 곡 행 모양을 받으므로 LiveSong 에서 필요한 칸만 만듭니다
     const songs = useMemo(() => model.songs.map((item) => ({ id: item.id, title: item.title, original_key: item.key, default_bpm: item.bpm })), [model.songs]);
     const online = model.members.filter((member) => member.online).length;
@@ -62,11 +62,11 @@ export default function ScoreStage({
                 currentBpm={model.bpm}
                 bpmEnabled={false}
                 isActive={!model.ended}
-                currentSection={pos.section}
-                nextSection={pos.nextSection}
+                sections={song.sections}
+                currentSectionIndex={pos.sectionIndex}
                 page={Math.max(1, model.page)}
                 onPageChange={handlers.setPage}
-                canTurnPage={control && !locked}
+                canTurnPage={control}
                 stageLocked={locked}
                 onSwitchToBpmMode={onPulse}
                 onPrevSong={control ? () => handlers.goSong(songIndex - 1) : undefined}
@@ -86,14 +86,7 @@ export default function ScoreStage({
                           }
                         : undefined
                 }
-                onSelectSection={
-                    control
-                        ? (name) => {
-                              const index = sectionIndexOf(song.sections, name, pos.sectionIndex);
-                              if (index >= 0) handlers.goSection(index);
-                          }
-                        : undefined
-                }
+                onSelectSection={control ? handlers.goSection : undefined}
                 participantCount={online}
                 realtimeStatus={model.connection === 'online' ? 'connected' : model.connection}
                 cueTools={false}

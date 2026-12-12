@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import PwaProvider from "./PwaProvider";
+import NativeBridge from "@/components/app/NativeBridge";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -30,6 +31,10 @@ export const metadata: Metadata = {
   },
   formatDetection: {
     telephone: false,
+  },
+  // Next는 appleWebApp.capable을 mobile-web-app-capable로만 내보내므로 iOS용 메타를 명시합니다.
+  other: {
+    "apple-mobile-web-app-capable": "yes",
   },
   icons: {
     icon: [
@@ -74,8 +79,8 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased font-sans`}
       >
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-        <PwaProvider />
-        {children}
+        <NativeBridge />
+        <PwaProvider>{children}</PwaProvider>
       </body>
     </html>
   );

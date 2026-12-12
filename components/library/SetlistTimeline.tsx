@@ -1,14 +1,26 @@
-import { duplicateSetlistFromTemplate } from '@/actions/libraryActions';
+import type { ReactNode } from 'react';
 import SetlistShareButton from '@/components/library/SetlistShareButton';
-import { buttonVariants } from '@/components/ui/button';
-import { SetlistWithSongs } from '@/lib/data';
-import { CopyPlus } from 'lucide-react';
+import type { SetlistWithSongs } from '@/lib/data';
+import type { SetlistDetailMetadata } from '@/lib/setlistDetailsStorage';
+import { resolveKey } from '@/lib/stageSongPlan';
+import { planningDay } from '@/types/planning';
 
 interface SetlistTimelineProps {
     setlists: SetlistWithSongs[];
+    overridesBySetlist: ReadonlyMap<string, SetlistDetailMetadata['overrides']>;
+    duplicateControl: (setlistId: string) => ReactNode;
 }
 
-export default function SetlistTimeline({ setlists }: SetlistTimelineProps) {
+export function SetlistSongKey({ song, overrides }: {
+    song: { id: string; original_key: string | null };
+    overrides: SetlistDetailMetadata['overrides'] | undefined;
+}) {
+    if (!overrides) return null;
+    const { key } = resolveKey(song.original_key, overrides[song.id]?.targetKey);
+    return key ? <span className="shrink-0 text-xs text-muted-foreground">Key {key}</span> : null;
+}
+
+export default function SetlistTimeline({ setlists, overridesBySetlist, duplicateControl }: SetlistTimelineProps) {
     return (
         <section className="space-y-4">
             <div>
@@ -28,20 +40,22 @@ export default function SetlistTimeline({ setlists }: SetlistTimelineProps) {
                     {setlists.map((setlist) => {
                         const worshipDate = new Date(setlist.worship_date);
                         const worshipDateLabel = worshipDate.toLocaleString('ko-KR', {
+                            timeZone: 'Asia/Seoul',
                             month: 'short',
                             day: 'numeric',
                             hour: 'numeric',
                             minute: '2-digit',
                         });
-                        const weekdayLabel = worshipDate.toLocaleDateString('ko-KR', { weekday: 'short' });
+                        const weekdayLabel = worshipDate.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', weekday: 'short' });
+                        const [, month, day] = planningDay(setlist.worship_date).split('-');
 
                         return (
                             <li key={setlist.id} className="flex gap-4 py-5 first:pt-1 sm:gap-6">
                                 {/* 날짜 칸: 레퍼런스의 주차 카드처럼 월/일을 크게 */}
-                                <div className="w-12 shrink-0 pt-0.5 text-center sm:w-14" aria-hidden="true">
+                                <div className="w-14 shrink-0 whitespace-nowrap pt-0.5 text-center" aria-hidden="true">
                                     <p className="text-[11px] font-medium text-muted-foreground">{weekdayLabel}</p>
-                                    <p className="mt-0.5 text-lg font-semibold tabular-nums tracking-tight text-foreground">
-                                        {worshipDate.getMonth() + 1}/{worshipDate.getDate()}
+                                    <p className="mt-0.5 text-base font-semibold tabular-nums tracking-tight text-foreground sm:text-lg">
+                                        {Number(month)}/{Number(day)}
                                     </p>
                                 </div>
 
@@ -62,9 +76,10 @@ export default function SetlistTimeline({ setlists }: SetlistTimelineProps) {
                                     ) : (
                                         <ol className="mt-3 flex flex-wrap gap-1.5" aria-label={`${setlist.title} 곡 순서`}>
                                             {setlist.songs.map((song, index) => (
-                                                <li key={song.id} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-muted px-2.5 text-xs text-foreground">
+                                                <li key={`${song.id}-${index}`} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-muted px-2.5 text-xs text-foreground">
                                                     <span className="tabular-nums text-muted-foreground">{index + 1}</span>
                                                     <span className="truncate">{song.title}</span>
+                                                    <SetlistSongKey song={song} overrides={overridesBySetlist.get(setlist.id)} />
                                                 </li>
                                             ))}
                                         </ol>
@@ -72,13 +87,7 @@ export default function SetlistTimeline({ setlists }: SetlistTimelineProps) {
 
                                     <div className="mt-4 flex flex-wrap items-start gap-1.5">
                                         <SetlistShareButton shareText={buildSetlistShareText(setlist, worshipDateLabel)} />
-                                        <form action={duplicateSetlistFromTemplate}>
-                                            <input type="hidden" name="setlistId" value={setlist.id} />
-                                            <button type="submit" className={buttonVariants({ variant: 'outline', size: 'xs' })}>
-                                                <CopyPlus size={13} aria-hidden="true" />
-                                                다음 주 복제
-                                            </button>
-                                        </form>
+                                        {duplicateControl(setlist.id)}
                                     </div>
                                 </div>
                             </li>

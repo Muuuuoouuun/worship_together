@@ -49,11 +49,11 @@ export default function ContiScreen({ openOrder }: { openOrder: (id: string) => 
                     <p className={cn('text-sm font-semibold', ink)}>
                         {view.year}년 {view.month}월
                     </p>
-                    <div className="flex items-center gap-1">
-                        <button type="button" aria-label="이전 달" onClick={() => shiftMonth(-1)} className={cn('flex size-8 items-center justify-center rounded-full', sub)}>
+                    <div className="flex items-center gap-1 max-lg:gap-3.5">
+                        <button type="button" aria-label="이전 달" onClick={() => shiftMonth(-1)} className={cn('flex size-8 items-center justify-center rounded-full max-lg:hit-44', sub)}>
                             <ChevronLeft size={18} />
                         </button>
-                        <button type="button" aria-label="다음 달" onClick={() => shiftMonth(1)} className={cn('flex size-8 items-center justify-center rounded-full', sub)}>
+                        <button type="button" aria-label="다음 달" onClick={() => shiftMonth(1)} className={cn('flex size-8 items-center justify-center rounded-full max-lg:hit-44', sub)}>
                             <ChevronRight size={18} />
                         </button>
                     </div>
@@ -75,7 +75,6 @@ export default function ContiScreen({ openOrder }: { openOrder: (id: string) => 
                                 type="button"
                                 onClick={() => (setlist && setlist.items.length ? openOrder(setlist.id) : setPicked(date))}
                                 aria-pressed={active}
-                                aria-label={`${view.month}월 ${dayOf(date)}일${setlist ? ` 콘티 ${SETLIST_STATUS[setlist.status].label}` : ''}`}
                                 className="flex flex-col items-center gap-1 py-1"
                             >
                                 <span
@@ -84,7 +83,9 @@ export default function ContiScreen({ openOrder }: { openOrder: (id: string) => 
                                         active ? cn(selected, 'font-semibold') : date === today ? todayText : body,
                                     )}
                                 >
+                                    <span className="sr-only">{view.month}월 </span>
                                     {dayOf(date)}
+                                    <span className="sr-only">일{setlist ? ` 콘티 ${SETLIST_STATUS[setlist.status].label}` : ''}</span>
                                 </span>
                                 <span className={cn('size-1.5 rounded-full', setlist ? SETLIST_STATUS[setlist.status].dot : 'bg-transparent')} aria-hidden="true" />
                             </button>

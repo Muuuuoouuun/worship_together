@@ -19,8 +19,12 @@
 .account summary { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; border: 1px solid var(--border); border-radius: 9999px; background: var(--card); padding: 4px 12px 4px 4px; list-style: none; }
 .account summary::-webkit-details-marker { display: none; }
 .avatar { display: grid; place-items: center; width: 30px; height: 30px; flex-shrink: 0; border-radius: 50%; color: var(--foreground); background: var(--muted); font-size: 12px; font-weight: 700; }
+.avatar::before { content: attr(data-initial); }
 .name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-@media (max-width: 639px) { .name { display: none; } .account summary { padding-right: 8px; } }
+@media (max-width: 639px) {
+  .name, .account summary svg { display: none; }
+  .account summary { min-height: 44px; min-width: 44px; justify-content: center; padding: 4px; }
+}
 .panel { position: absolute; z-index: 60; right: 0; top: calc(100% + 8px); width: min(260px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 20px; color: var(--foreground); background: var(--card); box-shadow: 0 12px 32px rgb(0 0 0 / 0.12); overflow-wrap: anywhere; }
 .panel p { margin: 0; }
 .panel p + p { color: var(--muted-foreground); font-size: 13px; }
@@ -33,3 +37,9 @@
 .devInput:focus-visible { outline: 2.5px solid var(--ring); outline-offset: 2px; }
 .devButton { border-color: transparent; background: var(--primary); color: var(--primary-foreground); }
 .devButton:disabled { opacity: .5; }
+.localForm { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.localForm label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+.localForm .devInput { font-weight: 400; border-radius: 14px; }
+.localForm .hint { margin-top: -8px; }
+.localForm .error { margin: 0; }
+.accountMode { min-height: 44px; color: var(--brand); font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }

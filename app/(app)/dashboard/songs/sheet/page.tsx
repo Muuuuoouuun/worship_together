@@ -19,6 +19,7 @@ export default async function SheetPrepPage({ searchParams }: { searchParams: Pr
             <SheetPrep
                 initialSongId={song}
                 onlineTeamId={viewer?.team?.id ?? null}
+                onlineUserId={viewer?.member?.userId ?? null}
                 canShare={viewer?.member ? can(viewer.member, viewer.policy, 'contiEdit') : true}
                 demoSongs={demoSongs.map((item) => ({ id: item.id, title: item.title }))}
             />

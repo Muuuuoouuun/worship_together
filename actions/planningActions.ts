@@ -1,7 +1,11 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { getCurrentUser } from '@/lib/auth';
-import { deliverTeamNotices, getTeamEvents, getTeamRepository } from '@/lib/server/teams';
+import { planningEventActor } from '@/lib/server/notices';
+import { planningInbox } from '@/lib/server/planningInbox';
+import { deliverTeamNotices, getTeamDocs, getTeamEvents, getTeamRepository } from '@/lib/server/teams';
+import { TEAM_COOKIE } from '@/lib/server/viewer';
 import type { PlanningCommand, PlanningState } from '@/types/planning';
 import type { TeamActionResult, TeamMember } from '@/types/team';
 
@@ -12,11 +16,19 @@ async function run(teamId: string, command?: PlanningCommand): Promise<TeamActio
         if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new Error('팀을 확인해주세요.');
         const repository = getTeamRepository();
         if (command === undefined) return { ok: true, value: repository.planning(teamId, user.id) };
-        const { state: value, created } = repository.applyPlanning(teamId, user.id, command);
-        // 일정 · 요청 · 소식을 보고 있는 다른 팀원 화면이 바로 다시 읽습니다.
-        getTeamEvents().publish(teamId, 'planning.changed', { by: user.id });
-        // 새 알림은 받는 사람에게만, 어느 화면에 있든 바로 띄웁니다.
-        deliverTeamNotices(teamId, created, user.id);
+        const { state: value, created } = repository.applyPlanning(teamId, user.id, command, getTeamDocs());
+        const by = planningEventActor(command, user.id);
+        // 여기부터는 이미 저장된 뒤입니다. 소식 전달이 실패해도 저장은 성공으로 돌려주고
+        // (다른 화면은 다시 연결 · 폴링 때 따라잡습니다), 같은 명령을 다시 보내 중복 저장되지 않게 합니다.
+        // 두 단계는 따로 시도합니다 — 화면 새로고침 소식이 실패(잠금 충돌 등)해도 긴급 알림 · 푸시는 나가야 합니다.
+        try {
+            // 일정 · 요청 · 소식을 보고 있는 다른 팀원 화면이 바로 다시 읽습니다.
+            getTeamEvents().publish(teamId, 'planning.changed', { by });
+        } catch (error) { console.error('[planning] planning.changed 발행 실패', error); }
+        try {
+            // 새 알림은 받는 사람에게만, 어느 화면에 있든 바로 띄웁니다.
+            deliverTeamNotices(teamId, created, by);
+        } catch (error) { console.error('[planning] 알림 전달 실패', error); }
         return { ok: true, value };
     } catch (error) {
         const message = error instanceof Error ? error.message : '';
@@ -35,14 +47,13 @@ export async function loadPlanningContext(teamId: string): Promise<TeamActionRes
     } catch (error) { return { ok: false, error: error instanceof Error && /[가-힣]/.test(error.message) ? error.message : '팀 자료를 읽지 못했습니다.' }; }
 }
 export async function updateTeamPlanning(teamId: string, command: PlanningCommand) { return run(teamId, command); }
-export async function loadPlanningInbox(): Promise<TeamActionResult<{ count: number; urgent: number; teamId?: string; target?: string; title?: string }>> {
+/** undefined는 일정 외 화면, 빈 문자열은 팀 지정 없이 연 일정 화면입니다. */
+export async function loadPlanningInbox(viewingPlanningTeamId?: string): Promise<TeamActionResult<{ count: number; urgent: number; teamId?: string; target?: string; title?: string }>> {
     const user = await getCurrentUser();
     if (!user) return { ok: false, error: '로그인 후 알림을 확인해주세요.' };
     try {
-        const repository = getTeamRepository();
-        const unread = repository.list(user.id).flatMap(team => repository.planning(team.id, user.id).notifications.filter(item => !item.readBy.includes(user.id)).map(item => ({ ...item, teamId: team.id })));
-        unread.sort((a, b) => Number(b.urgent) - Number(a.urgent) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
-        const first = unread[0];
-        return { ok: true, value: { count: unread.length, urgent: unread.filter(item => item.urgent).length, teamId: first?.teamId, target: first?.target, title: first?.title } };
+        const remembered = viewingPlanningTeamId === undefined ? undefined : (await cookies()).get(TEAM_COOKIE)?.value;
+        const { count, urgent, first } = planningInbox(getTeamRepository(), user.id, viewingPlanningTeamId, remembered);
+        return { ok: true, value: { count, urgent, teamId: first?.teamId, target: first?.target, title: first?.title } };
     } catch { return { ok: false, error: '새 알림을 확인하지 못했습니다.' }; }
 }

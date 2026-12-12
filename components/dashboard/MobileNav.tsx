@@ -43,7 +43,7 @@ export default function MobileNav() {
                 </div>
             </nav>
 
-            <Modal open={moreOpen} onOpenChange={setMoreOpen} title="더보기" description="처음 사용 안내에서 순서대로 따라 해보세요. 나눔 · 돌봄 · 섬김 · 그룹은 준비 중이에요.">
+            <Modal open={moreOpen} onOpenChange={setMoreOpen} title="더보기" description="사용법을 익히거나 팀원들과 나눔과 섬김을 이어가세요.">
                 <ul className="divide-y divide-border/70">
                     {moreItems.map((item) => {
                         const active = isNavActive(pathname, item.href);
