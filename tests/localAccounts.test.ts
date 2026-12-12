@@ -33,6 +33,33 @@ test('production credentials require both opt-in and an exact loopback origin', 
 const password = randomBytes(18).toString('hex');
 const signup = { intent: 'register', username: 'Singer_01', name: '  예배팀원  ', password };
 
+test('each device has a separate login that only its own account can use or revoke', t => {
+    const db = new Database(':memory:');
+    t.after(() => db.close());
+    const accounts = localAccounts(db);
+    const phone = accounts.issueSession('member', 30);
+    const pc = accounts.issueSession('member', 30);
+    assert.notEqual(phone, pc);
+    assert.equal(accounts.isActiveSession(phone, 'other'), false);
+    accounts.revokeSession(phone, 'other');
+    assert.equal(accounts.isActiveSession(phone, 'member'), true);
+    accounts.revokeSession(phone, 'member');
+    accounts.revokeSession(phone, 'member');
+    assert.equal(accounts.isActiveSession(phone, 'member'), false);
+    assert.equal(accounts.isActiveSession(pc, 'member'), true);
+});
+
+test('local sessions expire even if the client keeps refreshing the cookie', t => {
+    const db = new Database(':memory:');
+    t.after(() => db.close());
+    const accounts = localAccounts(db);
+    const id = accounts.issueSession('member', 10, 500);
+    assert.equal(accounts.isActiveSession(id, 'member', 10_499), true);
+    assert.equal(accounts.isActiveSession(id, 'member', 10_500), false);
+    accounts.issueSession('member', 10, 10_500);
+    assert.equal(db.prepare('SELECT id FROM local_sessions WHERE id = ?').get(id), undefined);
+});
+
 test('local login never stores a password or uses a public name as account identity', async t => {
     const db = new Database(':memory:');
     t.after(() => db.close());

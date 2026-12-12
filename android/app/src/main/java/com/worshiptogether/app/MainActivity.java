@@ -2,6 +2,7 @@ package com.worshiptogether.app;
 
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -13,6 +14,7 @@ import com.getcapacitor.BridgeWebViewClient;
 
 public class MainActivity extends BridgeActivity {
     private AlertDialog connectionDialog;
+    private final SessionCookies sessionCookies = new SessionCookies(() -> CookieManager.getInstance().flush());
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -24,6 +26,12 @@ public class MainActivity extends BridgeActivity {
     protected void load() {
         super.load();
         bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                sessionCookies.onPageFinished(bridge.getServerUrl(), url);
+            }
+
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
@@ -57,6 +65,12 @@ public class MainActivity extends BridgeActivity {
             .setNegativeButton(R.string.close_app, (dialog, which) -> finish())
             .setOnCancelListener(dialog -> finish())
             .show();
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        sessionCookies.onStop();
     }
 
     @Override

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { encode } from "next-auth/jwt";
-import { SESSION_MAX_AGE, getAuthConfiguration, sessionCookieName, sessionTokenClaims } from "@/lib/authConfig";
+import { SESSION_MAX_AGE, getAuthConfiguration, issueSessionClaims, sessionCookieName } from "@/lib/authConfig";
 import { isSameOriginRequest } from "@/lib/nativeAuth";
 import { getAppLoginCodes } from "@/lib/server/teams";
 
@@ -38,7 +38,8 @@ export async function POST(request: NextRequest) {
   }
   if (!result.ok) return reply({ ok: false, error: "로그인 코드가 만료되었거나 이미 사용되었어요. 앱에서 다시 로그인해 주세요." }, 400);
 
-  const token = await encode({ token: sessionTokenClaims(result.user), secret: process.env.NEXTAUTH_SECRET!, maxAge: SESSION_MAX_AGE });
+  const claims = await issueSessionClaims(result.user, config.localAccounts);
+  const token = await encode({ token: claims, secret: process.env.NEXTAUTH_SECRET!, maxAge: SESSION_MAX_AGE });
   const response = reply({ ok: true, callbackUrl: result.callbackUrl }, 200);
   // NextAuth 와 같은 기준(NEXTAUTH_URL 이 https 인지)으로 쿠키 이름 · Secure 를 정합니다.
   const secure = config.origin.startsWith("https://");

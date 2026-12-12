@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { LOCAL_LOGIN_ID, LOCAL_PASSWORD_MAX, LOCAL_PASSWORD_MIN } from '../authIds';
-import { withBusyRetry } from './sqliteRetry';
+import { withBusyRetry, writeTransaction } from './sqliteRetry';
 
 const validId = new RegExp(`^${LOCAL_LOGIN_ID}$`);
 const minute = 60_000;
@@ -25,8 +25,30 @@ export class LocalAccounts {
             CREATE TABLE IF NOT EXISTS local_accounts (
                 username TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
                 salt BLOB NOT NULL, hash BLOB NOT NULL
-            )
+            );
+            CREATE TABLE IF NOT EXISTS local_sessions (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS local_sessions_expiry ON local_sessions(expires_ms);
         `);
+    }
+
+    // Each sign-in has its own lifetime, independent of cookie rotation or WebView disk writes.
+    issueSession(userId: string, maxAgeSeconds: number, now = Date.now()): string {
+        const id = randomUUID();
+        return writeTransaction(this.db, () => {
+            this.db.prepare('DELETE FROM local_sessions WHERE expires_ms <= ?').run(now);
+            this.db.prepare('INSERT INTO local_sessions (id, user_id, expires_ms) VALUES (?, ?, ?)').run(id, userId, now + maxAgeSeconds * 1000);
+            return id;
+        });
+    }
+
+    isActiveSession(id: string, userId: string, now = Date.now()): boolean {
+        return Boolean(this.db.prepare('SELECT 1 FROM local_sessions WHERE id = ? AND user_id = ? AND expires_ms > ?').get(id, userId, now));
+    }
+
+    revokeSession(id: string, userId: string): void {
+        withBusyRetry(() => this.db.prepare('DELETE FROM local_sessions WHERE id = ? AND user_id = ?').run(id, userId));
     }
 
     async authorize(input: Credentials, now = Date.now()) {

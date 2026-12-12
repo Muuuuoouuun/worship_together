@@ -58,6 +58,21 @@ export function sessionTokenClaims(user: SessionIdentity) {
   return { sub: user.id, userId: user.id, name: user.name || "예배팀원", email: user.email ?? null, picture: user.image ?? null };
 }
 
+async function getLocalStore() {
+  const [{ getTeamRepository }, { localAccounts }] = await Promise.all([
+    import("./server/teams"), import("./server/localAccounts"),
+  ]);
+  return localAccounts(getTeamRepository().database);
+}
+
+/** 로컬 서버는 기기마다 다른 로그인 기록을 둡니다. 이전 쿠키가 복원돼도 로그아웃한 기기는 다시 인증하지 않습니다. */
+export async function issueSessionClaims(user: SessionIdentity, localAccountsEnabled: boolean) {
+  const claims = sessionTokenClaims(user);
+  if (!localAccountsEnabled) return claims;
+  const localSessionId = (await getLocalStore()).issueSession(user.id, SESSION_MAX_AGE);
+  return { ...claims, localSessionId };
+}
+
 /** Stable identity contract for team ownership. Email is deliberately excluded. */
 export function providerUserId(provider: string, providerAccountId: string): string {
   if (!["google", "naver", DEV_PROVIDER_ID, LOCAL_PROVIDER_ID].includes(provider) || !providerAccountId?.trim()) throw new Error("Invalid OAuth account");
@@ -90,10 +105,7 @@ export function createAuthOptions(env: AuthEnvironment = process.env): NextAuthO
         },
         async authorize(credentials) {
           if (!credentials) return null;
-          const [{ getTeamRepository }, { localAccounts }] = await Promise.all([
-            import("./server/teams"), import("./server/localAccounts"),
-          ]);
-          return localAccounts(getTeamRepository().database).authorize(credentials);
+          return (await getLocalStore()).authorize(credentials);
         },
       })] : []),
       ...(config.devLogin ? [CredentialsProvider({
@@ -107,15 +119,25 @@ export function createAuthOptions(env: AuthEnvironment = process.env): NextAuthO
       })] : []),
     ],
     pages: { signIn: "/login", error: "/login" },
+    events: {
+      async signOut({ token }) {
+        if (config.localAccounts && typeof token?.localSessionId === "string" && typeof token.userId === "string") {
+          (await getLocalStore()).revokeSession(token.localSessionId, token.userId);
+        }
+      },
+    },
     callbacks: {
       async signIn({ account }) {
         return Boolean(account && enabled.has(account.provider) && account.providerAccountId?.trim());
       },
       async jwt({ token, account, user, trigger }) {
         // Never merge the untrusted `session` supplied to useSession().update().
-        if (trigger === "update") return token;
-        if (account && user) {
-          return sessionTokenClaims({ id: providerUserId(account.provider, account.providerAccountId), name: user.name, email: user.email, image: user.image });
+        if (trigger !== "update" && account && user) {
+          return issueSessionClaims({ id: providerUserId(account.provider, account.providerAccountId), name: user.name, email: user.email, image: user.image }, config.localAccounts);
+        }
+        if (config.localAccounts || token.localSessionId !== undefined) {
+          if (!config.localAccounts || typeof token.localSessionId !== "string" || typeof token.userId !== "string" ||
+            !(await getLocalStore()).isActiveSession(token.localSessionId, token.userId)) return {};
         }
         return token;
       },

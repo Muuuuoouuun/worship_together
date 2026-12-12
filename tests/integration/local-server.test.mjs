@@ -26,9 +26,9 @@ async function freePort() {
 }
 
 // Use an explicit HTTP connection so a different Host header never changes the destination.
-function client(port) {
+function client(port, storedCookies) {
     const origin = `http://${hostname}:${port}`;
-    const cookies = new Map();
+    const cookies = new Map(storedCookies);
     async function send(path, { status = 200, form, headers = {} } = {}) {
         const body = form && new URLSearchParams({ json: 'true', ...form }).toString();
         const response = await new Promise((resolve, reject) => {
@@ -80,7 +80,7 @@ function client(port) {
         assert.ok(csrfToken && cookies.has('next-auth.csrf-token'));
         return csrfToken;
     }
-    return { origin, json, loginPage, csrf, hasSession: () => cookies.has(sessionCookie) };
+    return { origin, json, loginPage, csrf, hasSession: () => cookies.has(sessionCookie), restoredDevice: () => client(port, cookies) };
 }
 
 function startServer(env, port) {
@@ -226,6 +226,27 @@ test('Production local account server', { timeout: 100_000 }, async (t) => {
             assert.equal(guest.hasSession(), false);
             assert.deepEqual(await guest.json('/api/auth/session'), {});
         }
+    });
+
+    const secondDevice = client(port);
+    await t.test('A restored WebView cannot undo sign-out, while another device stays signed in', async () => {
+        await secondDevice.json(localCallback, 200, { ...login, csrfToken: await secondDevice.csrf() });
+        assert.deepEqual((await secondDevice.json('/api/auth/session')).user, identity);
+        const restored = secondDevice.restoredDevice();
+        assert.deepEqual(await restored.json('/api/me/offline-owner'), { owner: identity.id });
+        await secondDevice.json('/api/auth/signout', 200, { csrfToken: await secondDevice.csrf(), callbackUrl: '/login?signedOut=1' });
+        assert.equal(secondDevice.hasSession(), false);
+        assert.deepEqual(await restored.json('/api/me/offline-owner'), { owner: null });
+        await restored.json('/api/teams/fixture/docs', 401);
+        const afterRestart = restored.restoredDevice();
+        assert.equal((await restored.json('/api/auth/session')).user, undefined);
+        assert.deepEqual((await user.json('/api/auth/session')).user, identity);
+        await server.stop();
+        server = startServer(env, port);
+        await server.ready();
+        assert.deepEqual(await afterRestart.json('/api/me/offline-owner'), { owner: null });
+        await afterRestart.json('/api/teams/fixture/docs', 401);
+        assert.deepEqual((await user.json('/api/auth/session')).user, identity);
     });
 
     await t.test('Restart preserves the session and account, sign-out clears access', async () => {

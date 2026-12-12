@@ -16,7 +16,7 @@
     "phone:connect": "node scripts/connect-android.mjs",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "tsx --test --test-concurrency=2 tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=2 tests/*.test.ts && node --test components/auth/auth.test.cjs",
     "test:server": "node --test tests/integration/local-server.test.mjs",
     "mobile:sync": "cap sync android",
     "mobile:sync:emulator": "node scripts/mobile-emulator.mjs sync",
