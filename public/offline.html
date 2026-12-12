@@ -6,7 +6,8 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
     <title>네트워크 연결 확인 - Worship Together</title>
     <style>
       :root {
@@ -37,6 +38,7 @@
 
       body {
         display: grid;
+        min-height: 100vh;
         min-height: 100dvh;
         margin: 0;
         place-items: center;
@@ -56,6 +58,8 @@
         background: var(--card-bg);
         padding: 28px;
         text-align: center;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
       }
 
       .mark {
@@ -112,14 +116,27 @@
   </head>
   <body>
     <main>
-      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14.5" fill="#153E3B"/><g transform="translate(32 32) scale(0.64) translate(-32 -32)" fill="none" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17 L21 46 L32 17" stroke="#9EC7B5"/><path d="M32 17 L43 46 L54 17" stroke="#FFFFFF"/></g></svg>
-      <h1>인터넷 연결이 끊어졌습니다</h1>
+      <svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="14.5" fill="#153E3B"/>
+        <path fill="#9EC7B5" d="M32 23.5C29.61 23.5 27.86 28.27 24.75 34.62C23.9 36.36 23.28 37.14 22.39 37.14C21.2 37.14 20.51 35.36 18.25 30.63C16.17 26.27 14.81 23.04 11.37 22.22C8.78 21.61 7.09 23.15 8.7 25.31C11.99 29.72 13.58 33.54 15.44 37.76C17.71 42.92 19.44 46.88 22.39 46.88C25.84 46.88 26.9 42.15 32 32.67Z"/>
+        <path fill="#FFFFFF" d="M32 23.5C34.39 23.5 36.14 28.27 39.25 34.62C40.1 36.36 40.72 37.14 41.61 37.14C42.8 37.14 43.49 35.36 45.75 30.63C47.83 26.27 49.19 23.04 52.63 22.22C55.22 21.61 56.91 23.15 55.3 25.31C52.01 29.72 50.42 33.54 48.56 37.76C46.29 42.92 44.56 46.88 41.61 46.88C38.16 46.88 37.1 42.15 32 32.67Z"/>
+        <path fill="#FFFFFF" d="M31.74 9.98Q32 9.06 32.26 9.98C32.9 13.1 33.4 13.91 36.29 14.62Q37.1 14.86 36.29 15.1C33.4 15.81 32.9 16.62 32.26 19.74Q32 20.66 31.74 19.74C31.1 16.62 30.6 15.81 27.71 15.1Q26.9 14.86 27.71 14.62C30.6 13.91 31.1 13.1 31.74 9.98Z"/>
+      </svg>
+      <h1>서버에 연결할 수 없어요</h1>
       <p>
-        Worship Together는 실시간 세션 동기화, 콘티 조회, 예배 알림을 위해 네트워크가 필요합니다. 연결 확인 후 다시 시도해주세요.
+        이 화면을 열려면 인터넷 연결이 필요해요. 연결이 돌아오면 자동으로 다시 시도할게요.
       </p>
       <div class="actions">
-        <button type="button" onclick="window.location.reload()">다시 연결하기</button>
+        <button type="button">다시 연결하기</button>
       </div>
     </main>
+    <script>
+      function retry() {
+        if (location.pathname === "/offline.html") location.replace("/dashboard");
+        else location.reload();
+      }
+      document.querySelector("button").addEventListener("click", retry);
+      window.addEventListener("online", retry, { once: true });
+    </script>
   </body>
 </html>

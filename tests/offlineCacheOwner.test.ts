@@ -40,3 +40,29 @@ test('저장소를 쓸 수 없어도 오류 없이 지우는 쪽으로 처리한
     assert.equal(await syncOfflineCacheOwner('user-a', broken, s.storage), true);
     assert.equal(s.store.has('worship-together-v4-pages'), false);
 });
+
+test('이전 계정의 캐시 정리가 늦어져도 새 계정을 다시 덮어쓰지 않는다', async () => {
+    const s = setup('user-a');
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const signOut = syncOfflineCacheOwner(null, s.owners, { ...s.storage, keys: async () => { await paused; return []; } });
+    await syncOfflineCacheOwner('user-b', s.owners, s.storage);
+    resume();
+    await signOut;
+    assert.equal(s.values.get(OFFLINE_OWNER_KEY), 'user-b');
+});
+
+test('WebView에서 저장소 속성 접근 자체가 차단되어도 계정 전환을 계속한다', async () => {
+    const descriptors = new Map(['localStorage', 'caches'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    try {
+        for (const key of descriptors.keys()) {
+            Object.defineProperty(globalThis, key, { configurable: true, get() { throw new Error('blocked'); } });
+        }
+        assert.equal(await syncOfflineCacheOwner('user-a'), true);
+    } finally {
+        for (const [key, descriptor] of descriptors) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else Reflect.deleteProperty(globalThis, key);
+        }
+    }
+});

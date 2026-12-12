@@ -356,7 +356,7 @@ export default function HomeDraft2() {
                                     </div>
                                     <span className={cn('flex shrink-0 items-start gap-1.5 text-[11px]', sub)}>
                                         {notice.ago}
-                                        {notice.unread && <span className="mt-1 size-1.5 rounded-full bg-secondary" aria-label="새 소식" />}
+                                        {notice.unread && <span className="mt-1 size-1.5 rounded-full bg-secondary" role="img" aria-label="새 소식" />}
                                     </span>
                                 </li>
                             ))}

@@ -25,14 +25,14 @@ interface SetlistComposerProps {
     songs: LibrarySong[];
     teamId?: string;
     disabled?: boolean;
-    saveAction?: (data: FormData) => void | Promise<void>;
+    saveAction?: (data: FormData) => boolean;
 }
 
 export default function SetlistComposer({
     songs,
     teamId = 'default',
     disabled = false,
-    saveAction = createSetlist,
+    saveAction,
 }: SetlistComposerProps) {
     const [order, setOrder] = useState<string[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
@@ -110,18 +110,23 @@ export default function SetlistComposer({
         });
     };
 
-    const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-        // await 이후에는 event.currentTarget 이 비므로 먼저 잡아둡니다.
+    const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
         const form = event.currentTarget;
         // 새 콘티 id 를 미리 정해 두어 곡별 Key·BPM·메모를 같은 id 로 저장합니다.
         const setlistId = createClientId();
         const idInput = form.elements.namedItem('setlistId');
         if (idInput instanceof HTMLInputElement) idInput.value = setlistId;
-        if (saveAction !== createSetlist) {
+        if (saveAction) {
             event.preventDefault();
-            await saveAction(new FormData(form));
+            if (!saveAction(new FormData(form))) return;
         }
         saveSetlistDetails(teamId, setlistId, overrides);
+        if (saveAction) {
+            form.reset();
+            setOrder([]);
+            setSearchQuery('');
+            setOverrides({});
+        }
     };
 
     return (
@@ -136,10 +141,12 @@ export default function SetlistComposer({
             </div>
 
             <form
-                action={saveAction}
+                action={saveAction ? undefined : createSetlist}
                 onSubmit={handleSubmit}
+                method={saveAction ? 'post' : undefined}
             >
                 <input type="hidden" name="setlistId" defaultValue="" />
+                <input type="hidden" name="teamId" value={teamId} />
                 <fieldset disabled={disabled} className="space-y-6 disabled:opacity-60">
                     <div className="space-y-4">
                         <div className="grid gap-4 sm:grid-cols-2">
@@ -153,9 +160,10 @@ export default function SetlistComposer({
                                 />
                             </label>
                             <label className={labelClass}>
-                                <span className={labelText}>예배 일시</span>
+                                <span className={labelText}>예배 일시 <small aria-hidden="true" className="font-normal text-muted-foreground">한국 시간</small></span>
                                 <Input
                                     name="worshipDate"
+                                    aria-label="예배 일시"
                                     type="datetime-local"
                                     required
                                 />

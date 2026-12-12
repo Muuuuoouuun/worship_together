@@ -3,7 +3,7 @@
  * 곡 보관함의 콘티(곡 순서)와 별도로 이 브라우저에 저장됩니다.
  */
 
-import { markTeamDocDirty } from './teamDocSync';
+import { localTeamDocKey, saveLocalTeamDoc } from './teamDocSync';
 
 export interface SongSetlistOverride {
     songId: string;
@@ -50,7 +50,7 @@ const LIMITS = { notes: 20, noteLength: 200, comments: 300, commentLength: 300, 
 export const TRANSITION_NOTE_MAX_LENGTH = 120;
 
 export function getSetlistDetailsKey(teamId: string, setlistId: string): string {
-    return `worship:setlist-details:v1:${encodeURIComponent(teamId)}:${encodeURIComponent(setlistId)}`;
+    return localTeamDocKey(teamId, `worship:setlist-details:v1:${encodeURIComponent(teamId)}:${encodeURIComponent(setlistId)}`);
 }
 
 function text(value: unknown, max: number): string | null {
@@ -188,11 +188,10 @@ export function readSetlistDetailsStamp(
 
 function write(meta: SetlistDetailMetadata): void {
     try {
-        localStorage.setItem(getSetlistDetailsKey(meta.teamId, meta.setlistId), JSON.stringify(meta));
+        saveLocalTeamDoc(meta.teamId, getSetlistDetailsKey(meta.teamId, meta.setlistId), JSON.stringify(meta));
     } catch {
         throw new Error('콘티 정보를 저장하지 못했어요. 브라우저 저장 공간과 설정을 확인해주세요.');
     }
-    markTeamDocDirty(meta.teamId, getSetlistDetailsKey(meta.teamId, meta.setlistId));
     window.dispatchEvent(new CustomEvent(SETLIST_DETAILS_CHANGED_EVENT, { detail: { teamId: meta.teamId, setlistId: meta.setlistId } }));
 }
 

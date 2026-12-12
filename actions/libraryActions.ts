@@ -2,6 +2,7 @@
 
 import { DEMO_TEAM_ID } from '@/lib/constants';
 import { normalizeSetlistSongOrder } from '@/lib/libraryPrototypeStorage';
+import { nextWorshipWeek, worshipDateFromInput } from '@/lib/worshipDate';
 import { libraryMutationAccess } from '@/lib/server/legacyAccess';
 import { getSupabaseClient } from '@/lib/supabase';
 import { revalidatePath } from 'next/cache';
@@ -80,7 +81,7 @@ export async function createSetlist(formData: FormData) {
         redirect('/dashboard/songs/library?error=missing-worship-date');
     }
 
-    const worshipDate = new Date(worshipDateInput);
+    const worshipDate = worshipDateFromInput(worshipDateInput);
 
     if (Number.isNaN(worshipDate.getTime())) {
         redirect('/dashboard/songs/library?error=invalid-worship-date');
@@ -139,9 +140,8 @@ export async function duplicateSetlistFromTemplate(formData: FormData) {
         redirect('/dashboard/songs/library?error=duplicate-setlist');
     }
 
-    const sourceDate = new Date(setlist.worship_date);
-    const nextWorshipDate = Number.isNaN(sourceDate.getTime()) ? new Date() : sourceDate;
-    nextWorshipDate.setDate(nextWorshipDate.getDate() + 7);
+    const nextWorshipDate = nextWorshipWeek(setlist.worship_date);
+    if (Number.isNaN(nextWorshipDate.getTime())) redirect('/dashboard/songs/library?error=invalid-worship-date');
     const songOrder = normalizeSetlistSongOrder(setlist.song_order);
     if (!songOrder.length) redirect('/dashboard/songs/library?error=invalid-setlist-songs');
 

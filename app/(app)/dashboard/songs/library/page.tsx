@@ -26,7 +26,7 @@ const successMessages: Record<string, string> = {
 };
 
 const errorMessages: Record<string, string> = {
-    'missing-song-id': 'Song target is missing.',
+    'missing-song-id': '곡을 선택해 주세요.',
     'missing-song-title': '곡명이 필요합니다.',
     'invalid-bpm': 'BPM은 20~300 사이 정수로 입력해주세요.',
     'backend-unavailable': '서버 저장 연결이 없습니다. 브라우저 프로토타입 모드에서 저장해주세요.',
@@ -65,7 +65,17 @@ export default async function SongArchivePage({ searchParams }: LibraryPageProps
                 {errorKey && errorMessages[errorKey] && <Notice tone="error">{errorMessages[errorKey]}</Notice>}
                 {legacyDenied && legacyDenied !== errorKey && <Notice>{errorMessages[legacyDenied]}</Notice>}
 
-                <LibraryTeamWorkspace initialSongs={withoutMusicXml(songs)} initialSetlists={setlists} teamId={DEMO_TEAM_ID} hasBackend={hasSupabase} onlineTeams={onlineTeams} onlineTeamId={viewer?.team?.id} canEditConti={viewer?.member ? can(viewer.member, viewer.policy, 'contiEdit') : true} canEdit={legacyDenied ? false : undefined} />
+                <LibraryTeamWorkspace
+                    initialSongs={withoutMusicXml(songs)}
+                    initialSetlists={setlists}
+                    teamId={DEMO_TEAM_ID}
+                    hasBackend={hasSupabase}
+                    onlineTeams={onlineTeams}
+                    onlineTeamId={viewer?.team?.id}
+                    canEditConti={viewer?.member ? can(viewer.member, viewer.policy, 'contiEdit') : true}
+                    canManageSchedule={viewer?.member ? can(viewer.member, viewer.policy, 'planningManage') : !hasSupabase}
+                    canEdit={legacyDenied ? false : undefined}
+                />
             </div>
         </>
     );

@@ -3,7 +3,7 @@
  * 같은 곡을 다른 주에 다시 써도 링크가 따라가도록 곡 기준으로 이 브라우저에 저장합니다.
  */
 
-import { markTeamDocDirty } from './teamDocSync';
+import { localTeamDocKey, saveLocalTeamDoc } from './teamDocSync';
 
 export type StoredLinkKind = 'sheet' | 'mr' | 'other';
 
@@ -18,7 +18,7 @@ export const SONG_LINKS_CHANGED_EVENT = 'worship:song-links-changed';
 const KINDS: StoredLinkKind[] = ['sheet', 'mr', 'other'];
 
 export function songLinksStorageKey(teamId: string): string {
-    return `worship-together:song-links:v1:${encodeURIComponent(teamId)}`;
+    return localTeamDocKey(teamId, `worship-together:song-links:v1:${encodeURIComponent(teamId)}`);
 }
 
 /** http(s) 주소만 허용합니다. 앞뒤 공백은 지우고, 주소가 아니면 null. */
@@ -71,10 +71,9 @@ export function saveSongLinks(teamId: string, songId: string, links: StoredSongL
     if (clean.length) all[songId] = clean;
     else delete all[songId];
     try {
-        localStorage.setItem(songLinksStorageKey(teamId), JSON.stringify(all));
+        saveLocalTeamDoc(teamId, songLinksStorageKey(teamId), JSON.stringify(all));
     } catch {
         throw new Error('링크를 저장하지 못했어요. 브라우저 저장 공간과 설정을 확인해주세요.');
     }
-    markTeamDocDirty(teamId, songLinksStorageKey(teamId));
     window.dispatchEvent(new CustomEvent(SONG_LINKS_CHANGED_EVENT, { detail: { teamId, songId } }));
 }

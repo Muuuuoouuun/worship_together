@@ -1,4 +1,7 @@
+import { createClientId } from './clientId';
+import { DEMO_TEAM_ID } from './constants';
 import { mergeJson } from './merge3';
+import { TEAM_ACTOR_HEADER } from './teamDocProtocol';
 
 /*
  * 팀 공유 자료 동기화 (브라우저 쪽).
@@ -22,7 +25,10 @@ export interface SyncStatus {
 interface Persisted {
     cursor: number;
     versions: Record<string, number>;
-    pending: string[];
+    /** 전송 도중 같은 문서가 다시 바뀌면 이전 응답으로 새 변경을 완료 처리하지 않습니다. */
+    pending: Record<string, string>;
+    /** 재로그인 뒤에도 다른 팀원의 수정 · 삭제를 구분하도록 미전송 문서의 원본만 보관합니다. */
+    bases?: Record<string, string>;
 }
 
 interface ServerDoc {
@@ -32,7 +38,7 @@ interface ServerDoc {
     updatedByName: string;
 }
 
-/** 다른 팀원이 바꾼 자료를 받거나, 권한이 없어 되돌렸을 때 화면에 알리는 소식 */
+/** 다른 팀원이 바꾼 자료를 받거나 권한이 없어 저장하지 못했을 때 화면에 알리는 소식 */
 export const SYNC_NOTICE_EVENT = 'worship:sync-notice';
 export interface SyncNotice {
     teamId: string;
@@ -43,7 +49,6 @@ export interface SyncNotice {
 }
 
 const ONLINE_TEAMS_KEY = 'worship:online-teams:v1';
-const stateKey = (teamId: string) => `worship:team-sync:v1:${encodeURIComponent(teamId)}`;
 const enc = encodeURIComponent;
 
 // 저장 함수들이 내는 소식 이름 (lib/*Storage.ts 와 같은 값 — 서로 가져오면 순환 참조가 생겨 여기 적어 둡니다)
@@ -54,7 +59,7 @@ const SONG_LINKS_CHANGED_EVENT = 'worship:song-links-changed';
 
 type DocKind = 'library' | 'setlist-details' | 'song-form' | 'song-links' | 'sheet';
 
-/** 팀 공유본 악보의 동기화 키. 브라우저에서는 IndexedDB 의 `${팀}:${곡}:published` 에 들어 있습니다. */
+/** 팀 공유본 악보의 동기화 키. 브라우저의 계정별 저장 키와 구분합니다. */
 export function sheetDocKey(teamId: string, songId: string): string {
     return `worship-together:sheet:v1:${enc(teamId)}:${enc(songId)}`;
 }
@@ -74,67 +79,82 @@ function sheetSongId(teamId: string, key: string): string {
     return decodeURIComponent(key.slice(`worship-together:sheet:v1:${enc(teamId)}:`.length));
 }
 
-/** 이 기기의 사본 — 악보는 IndexedDB, 나머지는 브라우저 저장소 */
-async function readLocal(teamId: string, key: string): Promise<string | null> {
-    if (teamDocKind(teamId, key) === 'sheet') {
-        const { readSheet } = await import('./sheetAnnotations');
-        const doc = await readSheet(`${teamId}:${sheetSongId(teamId, key)}:published`).catch(() => null);
-        return doc ? JSON.stringify(doc) : null;
-    }
-    return storage()?.getItem(key) ?? null;
+interface TeamSync {
+    teamId: string;
+    actor: string;
+    abort: AbortController;
+    base: Map<string, string>;
+    queue: Promise<void>;
+    timer?: ReturnType<typeof setTimeout>;
+    status?: SyncStatus;
 }
 
-const base = new Map<string, string>();
-const queues = new Map<string, Promise<void>>();
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const statuses = new Map<string, SyncStatus>();
+const sessions = new Map<string, TeamSync>();
 const statusListeners = new Set<() => void>();
-let registered = new Set<string>();
+let registration = 0;
 
-function storage(): Storage | null {
-    try { return typeof window === 'undefined' ? null : window.localStorage; } catch { return null; }
+/** 서버가 확인한 계정과 소속만 사용합니다. 저장소에 남은 팀 목록은 로그인 근거가 아닙니다. */
+export function currentOnlineActor(teamId: string): string | null {
+    return sessions.get(teamId)?.actor ?? null;
 }
 
-function readJson<T>(key: string, fallback: T): T {
-    try { return (JSON.parse(storage()?.getItem(key) ?? 'null') as T) ?? fallback; } catch { return fallback; }
+export function isOnlineTeam(teamId: string): boolean {
+    return sessions.has(teamId);
 }
 
-function knownOnlineTeams(): Set<string> {
-    if (registered.size) return registered;
-    const stored = readJson<unknown>(ONLINE_TEAMS_KEY, []);
-    return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []);
+const prefix = (actor: string) => `worship:team-cache:v2:${enc(actor)}:`;
+const stateKey = ({ teamId, actor }: TeamSync) => `worship:team-sync:v2:${enc(actor)}:${enc(teamId)}`;
+const onlineId = (teamId: string) => teamId !== DEMO_TEAM_ID && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(teamId);
+
+/** 기기 연습 팀과 서버 문서 이름은 그대로 둡니다. 등록 전에는 구버전의 온라인 팀 자료도 읽지 않습니다. */
+export function localTeamDocKey(teamId: string, key: string): string {
+    const actor = currentOnlineActor(teamId);
+    if (actor) return prefix(actor) + key;
+    if (typeof window !== 'undefined' && onlineId(teamId)) return prefix('unregistered') + key;
+    return key;
 }
 
-function load(teamId: string): Persisted {
-    const value = readJson<Partial<Persisted>>(stateKey(teamId), {});
-    return {
-        cursor: typeof value.cursor === 'number' ? value.cursor : 0,
-        versions: value.versions && typeof value.versions === 'object' ? value.versions : {},
-        pending: Array.isArray(value.pending) ? value.pending.filter((key) => typeof key === 'string') : [],
-    };
+function active(session: TeamSync): boolean {
+    return sessions.get(session.teamId) === session;
 }
 
-function save(teamId: string, value: Persisted) {
-    try { storage()?.setItem(stateKey(teamId), JSON.stringify(value)); } catch { /* 저장 공간 부족은 다음 동기화 때 다시 */ }
+function check(session: TeamSync) {
+    if (!active(session)) throw new Error('inactive');
 }
 
-function setStatus(teamId: string, patch: Partial<SyncStatus>) {
-    const current = statuses.get(teamId) ?? { state: 'idle', lastSyncedAt: null, pending: 0, error: null };
-    statuses.set(teamId, { ...current, ...patch });
-    statusListeners.forEach((listener) => listener());
+function persisted(session: TeamSync): Persisted {
+    const raw = window.localStorage.getItem(stateKey(session));
+    return raw ? JSON.parse(raw) as Persisted : { cursor: 0, versions: {}, pending: {} };
+}
+
+function load(session: TeamSync): Persisted {
+    check(session);
+    return persisted(session);
+}
+
+function save(session: TeamSync, state: Persisted) {
+    check(session);
+    window.localStorage.setItem(stateKey(session), JSON.stringify(state));
+}
+
+function pendingCount(session: TeamSync): number {
+    try { return Object.keys(load(session).pending).length; } catch { return 0; }
+}
+
+function setStatus(session: TeamSync, patch: Partial<SyncStatus>) {
+    if (!active(session)) return;
+    session.status = { ...getSyncStatus(session.teamId), ...patch };
+    statusListeners.forEach(listener => listener());
 }
 
 export function getSyncStatus(teamId: string): SyncStatus {
-    return statuses.get(teamId) ?? { state: 'idle', lastSyncedAt: null, pending: load(teamId).pending.length, error: null };
+    const session = sessions.get(teamId);
+    return session?.status ?? { state: 'idle', lastSyncedAt: null, pending: session ? pendingCount(session) : 0, error: null };
 }
 
 export function subscribeSyncStatus(listener: () => void): () => void {
     statusListeners.add(listener);
     return () => statusListeners.delete(listener);
-}
-
-export function isOnlineTeam(teamId: string): boolean {
-    return knownOnlineTeams().has(teamId);
 }
 
 function notify(detail: SyncNotice) {
@@ -152,7 +172,7 @@ function announce(teamId: string, key: string, value: string | null) {
         } catch { /* 다음에 곡을 열 때 읽음 */ }
         return;
     }
-    try { window.dispatchEvent(new StorageEvent('storage', { key, newValue: value, storageArea: localStorage })); } catch { /* 오래된 브라우저 */ }
+    try { window.dispatchEvent(new StorageEvent('storage', { key: localTeamDocKey(teamId, key), newValue: value, storageArea: localStorage })); } catch { /* 오래된 브라우저 */ }
     const kind = teamDocKind(teamId, key);
     const rest = (prefix: string) => decodeURIComponent(key.slice(prefix.length));
     if (kind === 'library') window.dispatchEvent(new Event(LIBRARY_CHANGED_EVENT));
@@ -166,187 +186,235 @@ function parse(json: string | null | undefined): unknown {
     try { return JSON.parse(json); } catch { return undefined; }
 }
 
-async function writeLocal(teamId: string, key: string, json: string) {
+async function readLocal(session: TeamSync, key: string): Promise<string | null> {
+    const { teamId, actor } = session;
+    check(session);
     if (teamDocKind(teamId, key) === 'sheet') {
-        const { saveSheet, validateSheet } = await import('./sheetAnnotations');
-        try { await saveSheet(`${teamId}:${sheetSongId(teamId, key)}:published`, validateSheet(JSON.parse(json)), { fromSync: true }); } catch { return; }
+        const { readSheet, sheetKey } = await import('./sheetAnnotations');
+        check(session);
+        const doc = await readSheet(sheetKey(teamId, sheetSongId(teamId, key), true, actor));
+        return doc ? JSON.stringify(doc) : null;
+    }
+    return window.localStorage.getItem(prefix(actor) + key);
+}
+
+// 기기 저장 실패는 상위로 전달합니다. 저장하지 못한 문서를 받은 것으로 기록하면 다시 내려받을 수 없습니다.
+async function writeLocal(session: TeamSync, key: string, json: string) {
+    const { teamId, actor } = session;
+    check(session);
+    if (teamDocKind(teamId, key) === 'sheet') {
+        const { saveSheet, validateSheet, sheetKey } = await import('./sheetAnnotations');
+        check(session);
+        await saveSheet(sheetKey(teamId, sheetSongId(teamId, key), true, actor), validateSheet(JSON.parse(json)), { fromSync: true });
+        check(session);
         announce(teamId, key, null);
         return;
     }
-    if (storage()?.getItem(key) === json) return;
-    try { storage()?.setItem(key, json); } catch { return; }
+    window.localStorage.setItem(prefix(actor) + key, json);
     announce(teamId, key, json);
 }
 
-/** 한 팀의 동기화 작업은 차례대로 (받기와 올리기가 엇갈리지 않게) */
-function serial(teamId: string, task: () => Promise<void>): Promise<void> {
-    const next = (queues.get(teamId) ?? Promise.resolve()).then(task, task);
-    queues.set(teamId, next.catch(() => {}));
-    return next;
+function request(session: TeamSync, query: string, body?: object) {
+    check(session);
+    return fetch(`/api/teams/${enc(session.teamId)}/docs${query}`, {
+        method: body ? 'PUT' : 'GET',
+        cache: 'no-store',
+        signal: session.abort.signal,
+        headers: { [TEAM_ACTOR_HEADER]: session.actor, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+    });
 }
 
-/* ───── 받기 ───── */
+function recordVersion(session: TeamSync, state: Persisted, key: string, json: string, version: number) {
+    state.versions[key] = version;
+    const sheet = teamDocKind(session.teamId, key) === 'sheet';
+    if (state.pending[key] && !sheet) (state.bases ??= {})[key] = json;
+    else if (state.bases) delete state.bases[key];
+    save(session, state);
+    // 용량이 큰 악보는 localStorage에 복제하지 않습니다.
+    if (sheet) session.base.set(key, json);
+}
 
-async function pull(teamId: string) {
-    const state = load(teamId);
-    const firstSync = state.cursor === 0 && Object.keys(state.versions).length === 0;
-    const response = await fetch(`/api/teams/${enc(teamId)}/docs?since=${state.cursor}`, { cache: 'no-store' });
-    if (response.status === 401 || response.status === 403) throw new Error('auth');
+/** 새로 받은 문서와 저장 충돌을 같은 규칙으로 처리합니다. */
+async function receive(session: TeamSync, doc: ServerDoc) {
+    const key = doc.key;
+    const start = load(session);
+    if ((start.versions[key] ?? 0) >= doc.version) return false;
+    const local = await readLocal(session, key);
+    const state = load(session);
+    if (state.pending[key] !== start.pending[key] || state.versions[key] !== start.versions[key]) throw new Error('changed');
+    const dirty = Boolean(state.pending[key]);
+    const baseline = state.bases?.[key] ?? session.base.get(key);
+    const next = dirty && local !== null && local !== doc.json
+        ? JSON.stringify(mergeJson(parse(baseline), parse(local), parse(doc.json), baseline !== undefined ? 'local' : 'remote'))
+        : doc.json;
+    if (local !== next) await writeLocal(session, key, next);
+
+    // 필기 저장 중 또는 갱신 소식을 받고 다시 편집한 경우에도 그 변경을 살립니다.
+    const fresh = load(session);
+    if ((fresh.versions[key] ?? 0) >= doc.version) return false;
+    if (next === doc.json && fresh.pending[key] === start.pending[key]) delete fresh.pending[key];
+    recordVersion(session, fresh, key, doc.json, doc.version);
+    return !dirty && local !== next && start.versions[key] !== undefined;
+}
+
+async function pull(session: TeamSync) {
+    const cursor = load(session).cursor;
+    const response = await request(session, `?since=${cursor}`);
+    if (response.status >= 500) throw new Error('offline');
     if (!response.ok) throw new Error('pull');
     const body = await response.json() as { docs: ServerDoc[]; cursor: number };
     const changedBy = new Set<string>();
     for (const doc of body.docs) {
-        if (!teamDocKind(teamId, doc.key)) continue;
-        const local = await readLocal(teamId, doc.key);
-        const neverSynced = state.versions[doc.key] === undefined;
-        const dirty = state.pending.includes(doc.key) || (neverSynced && local !== null);
-        if (dirty && local !== null && local !== doc.json) {
-            // 이 기기에서 아직 못 올린 변경이 있으면 합쳐서 다시 올립니다.
-            const merged = JSON.stringify(mergeJson(parse(base.get(doc.key)), parse(local), parse(doc.json), neverSynced ? 'remote' : 'local'));
-            await writeLocal(teamId, doc.key, merged);
-            if (!state.pending.includes(doc.key)) state.pending.push(doc.key);
-        } else {
-            await writeLocal(teamId, doc.key, doc.json);
-            state.pending = state.pending.filter((key) => key !== doc.key);
-            if (local !== doc.json && !neverSynced) changedBy.add(doc.updatedByName);
-        }
-        base.set(doc.key, doc.json);
-        state.versions[doc.key] = doc.version;
+        if (!teamDocKind(session.teamId, doc.key)) continue;
+        if (await receive(session, doc)) changedBy.add(doc.updatedByName);
     }
+    // 계정 정보가 없던 v1 문서는 보존하지만 새 로그인 계정의 편집으로 추정해 보내지 않습니다.
+    const state = load(session);
     state.cursor = Math.max(state.cursor, body.cursor);
-    if (firstSync) {
-        // 처음 동기화하는 기기: 이 기기에만 있던 이 팀 자료를 서버로 올립니다 (예전에 이 브라우저에 만든 콘티).
-        const store = storage();
-        for (let index = 0; store && index < store.length; index += 1) {
-            const key = store.key(index);
-            if (key && teamDocKind(teamId, key) && state.versions[key] === undefined && !state.pending.includes(key)) state.pending.push(key);
-        }
-        try {
-            const { listPublishedSheetSongIds } = await import('./sheetAnnotations');
-            for (const songId of await listPublishedSheetSongIds(teamId)) {
-                const key = sheetDocKey(teamId, songId);
-                if (state.versions[key] === undefined && !state.pending.includes(key)) state.pending.push(key);
-            }
-        } catch { /* 악보 저장소를 열 수 없는 브라우저 */ }
-    }
-    save(teamId, state);
-    if (changedBy.size) notify({ teamId, kind: 'received', message: `${[...changedBy].join(', ')}님이 콘티를 바꿨어요` });
+    save(session, state);
+    if (changedBy.size) notify({ teamId: session.teamId, kind: 'received', message: `${[...changedBy].join(', ')}님이 콘티를 바꿨어요` });
 }
 
-/* ───── 올리기 ───── */
-
-async function pushOne(teamId: string, key: string): Promise<'done' | 'retry' | 'offline'> {
-    const state = load(teamId);
-    const json = await readLocal(teamId, key);
-    if (json === null || (base.get(key) === json && state.versions[key] !== undefined)) return 'done';
-    let response: Response;
-    try {
-        response = await fetch(`/api/teams/${enc(teamId)}/docs`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key, json, baseVersion: state.versions[key] ?? 0 }),
-        });
-    } catch {
-        return 'offline';
-    }
-    if (response.status === 401 || response.status >= 500) return 'offline';
-    const body = await response.json().catch(() => ({})) as { version?: number; conflict?: ServerDoc | null; error?: string };
-    const fresh = load(teamId);
+async function pushOne(session: TeamSync, key: string, revision: string) {
+    if (!teamDocKind(session.teamId, key)) throw new Error('invalid');
+    const json = await readLocal(session, key);
+    const state = load(session);
+    if (state.pending[key] !== revision) return;
+    if (json === null) throw new Error('missing');
+    const response = await request(session, '', { key, json, baseVersion: state.versions[key] ?? 0 });
+    if (response.status >= 500) throw new Error('offline');
+    const body = await response.json() as { version?: number; conflict?: ServerDoc | null; error?: string; denied?: boolean };
+    const fresh = load(session);
     if (response.ok && typeof body.version === 'number') {
-        base.set(key, json);
-        fresh.versions[key] = body.version;
-        save(teamId, fresh);
-        return 'done';
+        // 이미 저장된 내용과 같으면 서버가 같은 버전으로 확인해 줍니다.
+        if ((fresh.versions[key] ?? 0) > body.version) return;
+        if (fresh.pending[key] === revision) delete fresh.pending[key];
+        recordVersion(session, fresh, key, json, body.version);
+        return;
     }
-    if (response.status === 409 && body.conflict) {
-        const merged = JSON.stringify(mergeJson(parse(base.get(key)), parse(json), parse(body.conflict.json), 'local'));
-        base.set(key, body.conflict.json);
-        fresh.versions[key] = body.conflict.version;
-        save(teamId, fresh);
-        await writeLocal(teamId, key, merged);
-        return 'retry';
+    if (fresh.pending[key] !== revision) return;
+    if (response.status === 409 && body.conflict?.key === key) {
+        await receive(session, body.conflict);
+        return;
     }
-    // 권한이 없거나 받을 수 없는 자료: 서버 사본으로 되돌리고 알립니다.
-    if (body.conflict) {
-        await writeLocal(teamId, key, body.conflict.json);
-        base.set(key, body.conflict.json);
-        fresh.versions[key] = body.conflict.version;
-        save(teamId, fresh);
+    if (response.status === 403 || response.status === 400) {
+        notify({ teamId: session.teamId, kind: response.status === 403 ? 'denied' : 'error', message: body.error ?? '팀 자료를 저장하지 못했어요.', detail: '전송하지 못한 변경은 이 계정에 남아 있어요.' });
+        // 개별 문서의 편집 제한과 계정 · 팀 변경을 구분합니다. 코멘트 등 허용된 다른 문서는 계속 보냅니다.
+        if (body.denied || response.status === 400) return 'blocked';
     }
-    // 서버 사본이 없으면 되돌릴 것이 없어 이 기기에만 남습니다 — 팀원에게는 보이지 않는다고 분명히 알립니다.
-    notify({ teamId, kind: response.status === 403 ? 'denied' : 'error', message: body.error ?? '팀 자료를 저장하지 못했어요.', detail: body.conflict ? '팀 자료로 되돌렸어요' : '팀에 올라가지 않았어요 · 이 기기에만 있어요' });
-    return 'done';
+    throw new Error('push');
 }
 
-async function push(teamId: string) {
-    let offline = false;
-    for (let round = 0; round < 3; round += 1) {
-        const state = load(teamId);
-        if (!state.pending.length) break;
-        const done: string[] = [];
-        let again = false;
-        for (const key of state.pending) {
-            const result = await pushOne(teamId, key);
-            if (result === 'done') done.push(key);
-            else if (result === 'retry') again = true;
-            else { offline = true; break; }
+async function push(session: TeamSync) {
+    const blocked = new Set<string>();
+    for (let round = 0; round < 3; round++) {
+        const pending = Object.entries(load(session).pending).filter(([, revision]) => !blocked.has(revision));
+        if (!pending.length) break;
+        for (const [key, revision] of pending) {
+            if (await pushOne(session, key, revision) === 'blocked') blocked.add(revision);
         }
-        const fresh = load(teamId);
-        fresh.pending = fresh.pending.filter((key) => !done.includes(key));
-        save(teamId, fresh);
-        if (offline || !again) break;
     }
-    if (offline) throw new Error('offline');
+    if (Object.keys(load(session).pending).length) throw new Error('pending');
 }
 
-/* ───── 바깥에서 부르는 것 ───── */
-
-/** 이 기기에서 동기화할 온라인 팀 (로그인한 사람의 팀) */
-export function registerOnlineTeams(teamIds: string[]) {
-    registered = new Set(teamIds);
-    try { storage()?.setItem(ONLINE_TEAMS_KEY, JSON.stringify(teamIds)); } catch { /* 무시 */ }
-}
-
-/** 받고 올리기. 끝나면 상태가 idle(또는 offline)로 바뀝니다. */
-export function syncTeam(teamId: string): Promise<void> {
-    if (!isOnlineTeam(teamId)) return Promise.resolve();
-    return serial(teamId, async () => {
-        setStatus(teamId, { state: 'syncing' });
+/** 한 계정 · 한 팀의 요청만 직렬화합니다. 다른 계정의 늦은 응답이 상태를 바꿀 수 없습니다. */
+function enqueue(session: TeamSync, download: boolean): Promise<void> {
+    session.queue = session.queue.then(async () => {
+        if (!active(session)) return;
+        setStatus(session, { state: 'syncing' });
         try {
-            await pull(teamId);
-            await push(teamId);
-            setStatus(teamId, { state: 'idle', lastSyncedAt: Date.now(), pending: load(teamId).pending.length, error: null });
+            if (download) await pull(session);
+            await push(session);
+            setStatus(session, { state: 'idle', lastSyncedAt: Date.now(), pending: pendingCount(session), error: null });
         } catch (error) {
             const offline = error instanceof Error && (error.message === 'offline' || error.name === 'TypeError');
-            setStatus(teamId, { state: offline ? 'offline' : 'error', pending: load(teamId).pending.length, error: offline ? null : '팀 자료를 맞추지 못했어요.' });
+            setStatus(session, { state: offline ? 'offline' : 'error', pending: pendingCount(session), error: offline ? null : '팀 자료를 맞추지 못했어요.' });
         }
     });
+    return session.queue;
 }
 
-/**
- * 저장 함수(콘티 · 곡 보관함 · 송폼 · 링크)가 브라우저 저장소에 쓴 직후 부릅니다.
- * 온라인 팀의 자료면 잠시 뒤 서버로 올립니다. 그 밖의 팀(이 브라우저 팀 · 예시)은 아무것도 하지 않습니다.
- */
-export function markTeamDocDirty(teamId: string, key: string) {
-    if (typeof window === 'undefined' || !isOnlineTeam(teamId) || !teamDocKind(teamId, key)) return;
-    const state = load(teamId);
-    if (!state.pending.includes(key)) {
-        state.pending.push(key);
-        save(teamId, state);
+/** 등록을 해제해도 그 사람의 미전송 자료는 그대로 남아 다음 로그인 때 이어서 보냅니다. */
+export function registerOnlineTeams(teamIds: string[], userId: string | null) {
+    const id = ++registration;
+    const ids = new Set(userId ? teamIds.filter(Boolean) : []);
+    for (const [teamId, session] of sessions) {
+        if (userId === session.actor && ids.has(teamId)) continue;
+        sessions.delete(teamId);
+        session.abort.abort();
+        clearTimeout(session.timer);
     }
-    setStatus(teamId, { pending: state.pending.length });
-    const timer = timers.get(teamId);
-    if (timer) clearTimeout(timer);
-    timers.set(teamId, setTimeout(() => {
-        timers.delete(teamId);
-        void serial(teamId, async () => {
-            setStatus(teamId, { state: 'syncing' });
-            try {
-                await push(teamId);
-                setStatus(teamId, { state: 'idle', lastSyncedAt: Date.now(), pending: load(teamId).pending.length, error: null });
-            } catch {
-                setStatus(teamId, { state: 'offline', pending: load(teamId).pending.length });
-            }
-        });
-    }, 400));
+    if (userId) {
+        for (const teamId of ids) {
+            if (!sessions.has(teamId)) sessions.set(teamId, {
+                teamId, actor: userId, abort: new AbortController(), base: new Map(), queue: Promise.resolve(),
+            });
+        }
+    }
+    try { window.localStorage.setItem(ONLINE_TEAMS_KEY, JSON.stringify([...ids])); } catch { /* 저장을 차단한 환경 */ }
+    statusListeners.forEach(listener => listener());
+    return () => {
+        if (id === registration) registerOnlineTeams([], null);
+    };
+}
+
+export function syncTeam(teamId: string): Promise<void> {
+    const session = sessions.get(teamId);
+    return session ? enqueue(session, true) : Promise.resolve();
+}
+
+/** 계정별 문서와 전송 기록이 함께 저장될 때만 화면에 성공을 알립니다. */
+export function saveLocalTeamDoc(teamId: string, localKey: string, json: string) {
+    const session = sessions.get(teamId);
+    if (!session) {
+        if (onlineId(teamId)) throw new Error('팀 계정을 확인해 주세요.');
+        localStorage.setItem(localKey, json);
+        return;
+    }
+    const start = prefix(session.actor);
+    if (!localKey.startsWith(start) || !teamDocKind(teamId, localKey.slice(start.length))) throw new Error('팀 자료를 확인해 주세요.');
+    const previous = localStorage.getItem(localKey);
+    localStorage.setItem(localKey, json);
+    try {
+        markTeamDocDirty(teamId, localKey, session.actor, previous);
+    } catch (error) {
+        if (localStorage.getItem(localKey) === json) {
+            if (previous === null) localStorage.removeItem(localKey);
+            else localStorage.setItem(localKey, previous);
+        }
+        throw error;
+    }
+}
+
+/** IndexedDB 쓰기를 시작한 계정을 고정합니다. 완료 전에 로그아웃했으면 원래 계정의 대기열에만 남깁니다. */
+export function prepareTeamDocPublish(teamId: string, key: string, actor: string): () => void {
+    const session = sessions.get(teamId);
+    if (!session || session.actor !== actor || teamDocKind(teamId, key) !== 'sheet') throw new Error('팀 계정을 확인해 주세요.');
+    return () => {
+        if (currentOnlineActor(teamId) === actor) {
+            markTeamDocDirty(teamId, key, actor);
+            return;
+        }
+        const state = persisted(session);
+        state.pending[key] = createClientId();
+        window.localStorage.setItem(stateKey(session), JSON.stringify(state));
+    };
+}
+
+/** 저장 직후 브라우저의 계정별 키를 서버의 팀 문서 키로 돌려 놓습니다. */
+export function markTeamDocDirty(teamId: string, localKey: string, actor?: string, previous?: string | null) {
+    const session = sessions.get(teamId);
+    if (!session || (actor && actor !== session.actor)) return;
+    const start = prefix(session.actor);
+    if (!actor && !localKey.startsWith(start)) return;
+    const key = localKey.startsWith(start) ? localKey.slice(start.length) : localKey;
+    if (!teamDocKind(teamId, key)) return;
+    const state = load(session);
+    if (!state.pending[key] && state.versions[key] && previous != null) (state.bases ??= {})[key] = previous;
+    state.pending[key] = createClientId();
+    save(session, state);
+    setStatus(session, { pending: Object.keys(state.pending).length });
+    clearTimeout(session.timer);
+    session.timer = setTimeout(() => void enqueue(session, false), 400);
 }

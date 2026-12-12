@@ -79,9 +79,8 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased font-sans`}
       >
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-        <PwaProvider />
         <NativeBridge />
-        {children}
+        <PwaProvider>{children}</PwaProvider>
       </body>
     </html>
   );

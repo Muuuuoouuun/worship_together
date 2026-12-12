@@ -1,7 +1,5 @@
-// v4: W 로고 아이콘 · 오프라인 화면을 새로 배포하고(예전 캐시를 지움), 방문한 화면과 빌드 코드 조각을 보관해
-//     오프라인에서도 이미 열어 본 화면(악보 · 무대)을 다시 열 수 있게 합니다.
-//     네트워크가 되면 항상 서버 응답을 먼저 쓰고, 보관본은 실패했을 때만 씁니다.
-const CACHE_VERSION = "worship-together-v4";
+// v7: 온라인 팀 링크와 개발 중 바뀔 수 있는 빌드 조각을 제외합니다.
+const CACHE_VERSION = "worship-together-v7";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const PAGE_CACHE = `${CACHE_VERSION}-pages`;
 const BUILD_CACHE = `${CACHE_VERSION}-build`;
@@ -9,7 +7,7 @@ const BUILD_CACHE = `${CACHE_VERSION}-build`;
 const MAX_PAGES = 30;
 /** 보관하는 빌드 코드 조각 수. 배포마다 해시가 바뀌어 쌓이므로 넘치면 오래된 것부터 지웁니다. */
 const MAX_BUILD_ENTRIES = 300;
-/** 화면을 보관하기 전에 오류 · 이동 표시를 찾아보는 앞부분 크기 */
+/** 응답 전체를 확인할 수 있는 크기의 화면만 보관합니다. */
 const PAGE_SCAN_BYTES = 512 * 1024;
 /**
  * 불러오는 중 화면(app/loading.tsx) 때문에 화면은 먼저 200 으로 흘러나가고, 그 뒤의 redirect() · notFound() · 오류도
@@ -21,6 +19,15 @@ const PAGE_SCAN_BYTES = 512 * 1024;
  * - E{\"digest\" : 서버 컴포넌트 오류 줄 (위 세 경우 모두)
  */
 const ERROR_PAGE_MARKERS = ["NEXT_REDIRECT", "NEXT_HTTP_ERROR_FALLBACK", "$RX(", 'E{\\"digest\\"'];
+const PRACTICE_URL = "/session/drafts/live-preview";
+// lib/constants.ts의 연습용 식별자입니다. 다른 세션과 온라인 팀의 주소는 저장하지 않습니다.
+const DEMO_SESSION = "/session/00000000-0000-0000-0000-000000000201";
+const DEMO_TEAM = "00000000-0000-0000-0000-000000000001";
+const GUEST_ROUTES = new Set([
+  "/dashboard", "/dashboard/planning", "/dashboard/songs", "/dashboard/songs/library",
+  "/dashboard/songs/sheet", "/guide", PRACTICE_URL, DEMO_SESSION, `${DEMO_SESSION}/team`,
+]);
+const GUEST_PARAMS = new Set(["tab", "team", "setlist", "song", "control", "bar", "scene"]);
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,
@@ -47,12 +54,12 @@ self.addEventListener("activate", (event) => {
         .then((cacheNames) =>
           Promise.all(
             cacheNames
-              .filter((cacheName) => !cacheName.startsWith(CACHE_VERSION))
+              .filter((name) => /^worship-together-v\d+-/.test(name) && !name.startsWith(CACHE_VERSION + "-"))
               .map((cacheName) => caches.delete(cacheName)),
           ),
         ),
       self.registration.navigationPreload
-        ? self.registration.navigationPreload.enable()
+        ? self.registration.navigationPreload.enable().catch(() => {})
         : Promise.resolve(),
       self.clients.claim(),
     ]),
@@ -77,16 +84,48 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (isStaticAsset(url.pathname)) {
+  if (PRECACHE_URLS.includes(url.pathname) && !url.search) {
     event.respondWith(cacheFirst(request, STATIC_CACHE, event));
     return;
   }
 
   // 해시가 붙은 빌드 조각은 내용이 바뀌지 않으므로 보관본을 먼저 씁니다.
-  if (url.pathname.startsWith("/_next/static/")) {
+  if (isBuildUrl(url) && !request.headers.has("Authorization") && !request.headers.has("Range")) {
     event.respondWith(cacheFirst(request, BUILD_CACHE, event, MAX_BUILD_ENTRIES));
   }
 });
+
+// 첫 설치 · 업데이트와 Next 링크 이동에는 별도의 문서 요청이 없으므로, 열린 화면만 보충합니다.
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (data?.type !== "prepare-guest-page" || event.origin !== self.location.origin || typeof data.url !== "string") return;
+  let key;
+  try {
+    key = pageCacheKey(data);
+  } catch {
+    return;
+  }
+  if (key) event.waitUntil(prepareGuestPage(key, data.assets).catch(() => {}));
+});
+
+async function prepareGuestPage(key, assets) {
+  if (!(await readCache(PAGE_CACHE, key))) {
+    const response = await fetch(key, { credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+    if (response.status !== 200 || !isHtml(response)) return;
+    await savePage(key, response);
+  }
+  if (!Array.isArray(assets) || !assets.length) return;
+  // 워커가 제어하기 전에 받은 JS · CSS만 브라우저 HTTP 캐시에서 복사합니다. 재다운로드하지 않습니다.
+  const cache = await caches.open(BUILD_CACHE);
+  await Promise.allSettled([...new Set(assets)].slice(0, 80).map(async (asset) => {
+    const url = new URL(asset);
+    if (!isBuildUrl(url)) return;
+    if (await readCache(BUILD_CACHE, url.href)) return;
+    const response = await fetch(url.href, { mode: "same-origin", cache: "only-if-cached", redirect: "error" });
+    if (isPublicBuild(response)) await cache.put(url.href, response);
+  }));
+  await trimCache(cache, MAX_BUILD_ENTRIES);
+}
 
 async function networkFirstNavigation(request, event) {
   const pageKey = pageCacheKey(request);
@@ -94,7 +133,7 @@ async function networkFirstNavigation(request, event) {
     const preloadResponse = await event.preloadResponse;
     const response = preloadResponse || (await fetch(request));
 
-    if (response.ok && pageKey && isHtml(response)) {
+    if (response.status === 200 && !response.redirected && pageKey && isHtml(response)) {
       // 응답을 돌려준 뒤에도 보관이 끝날 때까지 서비스 워커가 멈추지 않게 합니다.
       event.waitUntil(savePage(pageKey, response.clone()));
     }
@@ -102,16 +141,19 @@ async function networkFirstNavigation(request, event) {
     return response;
   } catch {
     // 네트워크가 없으면: 이 화면의 마지막 보관본 → 오프라인 안내 순서로 돌려줍니다.
-    const cachedPage = pageKey ? await caches.match(pageKey, { cacheName: PAGE_CACHE }) : undefined;
-    return cachedPage || (await caches.match(OFFLINE_URL)) || Response.error();
+    const cachedPage = pageKey ? await readCache(PAGE_CACHE, pageKey) : undefined;
+    return cachedPage || (await readCache(STATIC_CACHE, OFFLINE_URL)) || Response.error();
   }
 }
 
-/** 로그인·초대·인증 콜백·앱 로그인(/auth/, 주소에 일회용 코드)처럼 보관하면 안 되는 화면은 제외하고, 검색어는 유지합니다 (?tab= 등이 화면을 바꿈). */
+/** 초대 코드, 로그인 콜백, 공개되지 않은 새 경로는 주소도 보관하지 않습니다. */
 function pageCacheKey(request) {
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/invite/") || url.pathname.startsWith("/auth/") || url.pathname === "/login") {
-    return null;
+  if (url.origin !== self.location.origin) return null;
+  if (!GUEST_ROUTES.has(url.pathname)) return null;
+  for (const [key, value] of url.searchParams) {
+    if (!GUEST_PARAMS.has(key) || url.searchParams.getAll(key).length !== 1) return null;
+    if (key === "team" && value !== DEMO_TEAM && !/^[a-f0-9]{32}$/.test(value)) return null;
   }
   url.hash = "";
   return url.toString();
@@ -121,49 +163,77 @@ function isHtml(response) {
   return /^text\/html\b/i.test(response.headers.get("Content-Type") || "");
 }
 
+function isBuildUrl(url) {
+  // Next의 배포 식별자 외에 비공개 값이 섞인 쿼리는 저장하지 않습니다.
+  return url.origin === self.location.origin && url.pathname.startsWith("/_next/static/") &&
+    (!url.search || /^\?dpl=[\w.-]+$/.test(url.search));
+}
+
+function isPublicBuild(response) {
+  if (response.status !== 200 || response.redirected || isHtml(response)) return false;
+  const directives = (response.headers.get("Cache-Control") || "").toLowerCase().split(",").map(value => value.trim());
+  const vary = (response.headers.get("Vary") || "").toLowerCase().split(",").map(value => value.trim());
+  return directives.includes("public") && directives.includes("immutable") &&
+    !directives.some(value => /^(?:private|no-store|no-cache)\b/.test(value)) &&
+    !vary.some(value => ["cookie", "authorization", "*"].includes(value));
+}
+
 async function savePage(key, response) {
   try {
-    // 오류 · 이동 화면이면 예전 보관본을 그대로 둡니다.
-    if (await looksLikeErrorPage(response.clone())) return;
+    // DashboardLayout · TeamModeSkeleton · LivePreview의 비로그인용 HTML에만 남기는 표시입니다.
+    const html = await readPage(response.clone());
+    if (!html || ERROR_PAGE_MARKERS.some((marker) => html.includes(marker))) return;
+    if (!html.includes('data-wt-offline="guest"')) return;
     await putAndTrim(PAGE_CACHE, key, response, MAX_PAGES);
   } catch {
     // 저장 공간 부족 · 도중에 끊긴 응답 등은 조용히 넘깁니다. 다음 방문 때 다시 시도합니다.
   }
 }
 
-/** 응답 앞부분(PAGE_SCAN_BYTES)에 ERROR_PAGE_MARKERS 가 있는지. 다 읽지 않은 나머지는 버립니다. */
-async function looksLikeErrorPage(response) {
-  if (!response.body) return false;
+async function readPage(response) {
+  if (!response.body) return null;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
   let bytes = 0;
   try {
-    while (bytes < PAGE_SCAN_BYTES) {
+    while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) return text + decoder.decode();
       bytes += value.byteLength;
+      if (bytes > PAGE_SCAN_BYTES) return null;
       text += decoder.decode(value, { stream: true });
     }
   } finally {
     reader.cancel().catch(() => {});
   }
-  return ERROR_PAGE_MARKERS.some((marker) => text.includes(marker));
 }
 
 /** 넣고, 넘치면 먼저 넣은 것부터 지웁니다 (cache.keys() 는 넣은 순서). */
 async function putAndTrim(cacheName, key, response, maxEntries) {
   const cache = await caches.open(cacheName);
   await cache.put(key, response);
-  if (!maxEntries) return;
+  if (maxEntries) await trimCache(cache, maxEntries);
+}
+
+async function trimCache(cache, maxEntries) {
   const keys = await cache.keys();
   for (const old of keys.slice(0, Math.max(0, keys.length - maxEntries))) {
     await cache.delete(old);
   }
 }
 
+async function readCache(cacheName, key) {
+  try {
+    return await caches.match(key, { cacheName });
+  } catch {
+    // 브라우저가 보관함 접근을 차단해도 온라인 화면의 JS · CSS는 받아야 합니다.
+    return undefined;
+  }
+}
+
 async function cacheFirst(request, cacheName, event, maxEntries) {
-  const cached = await caches.match(request, { cacheName });
+  const cached = await readCache(cacheName, request);
 
   if (cached) {
     return cached;
@@ -171,15 +241,13 @@ async function cacheFirst(request, cacheName, event, maxEntries) {
 
   const response = await fetch(request);
 
-  if (response.ok) {
+  const canStore = cacheName === BUILD_CACHE ? isPublicBuild(response) :
+    response.status === 200 && !response.redirected && !isHtml(response);
+  if (canStore) {
     event.waitUntil(putAndTrim(cacheName, request, response.clone(), maxEntries).catch(() => {}));
   }
 
   return response;
-}
-
-function isStaticAsset(pathname) {
-  return pathname === OFFLINE_URL || pathname.startsWith("/icons/");
 }
 
 // 앱을 닫아도 오는 알림(푸시). 서버는 앱이 열린 기기에는 보내지 않으므로 받으면 항상 띄웁니다.
