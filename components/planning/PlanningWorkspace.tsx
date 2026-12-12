@@ -4,13 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Bell, CheckCheck, ChevronDown, CircleCheck, RefreshCw, X } from 'lucide-react';
-import { loadPlanningContext, updateTeamPlanning } from '@/actions/planningActions';
+import { usePlanning } from '@/components/conti/usePlanning';
 import { DEMO_TEAM_ID } from '@/lib/constants';
-import { applyPlanningCommand, parsePlanningState, planningForViewer } from '@/lib/planning';
 import { getTeamServerSnapshot, getTeamSnapshot, parseTeamSnapshot, subscribeToTeams } from '@/lib/teamPrototype';
-import { emptyPlanningState, planningDate, type PlanningCommand, type PlanningState } from '@/types/planning';
+import { planningDate, type PlanningCommand } from '@/types/planning';
 import type { OnlineTeam, TeamMember } from '@/types/team';
-import { demoMembers, readLocalActor, writeLocalActor } from '@/lib/planningDemo';
+import { demoMembers, readLocalActor, subscribeLocalActor, writeLocalActor } from '@/lib/planningDemo';
 import { cn } from '@/lib/utils';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Select } from '@/components/ui/input';
@@ -23,6 +22,7 @@ import RotationPanel from './RotationPanel';
 import AnnouncementsPanel from './AnnouncementsPanel';
 import { useLibrarySetlists } from './useLibrarySetlists';
 import { withLinkedSetlists } from '@/lib/serviceLink';
+import { readPrototypeLibrary } from '@/lib/libraryPrototypeStorage';
 
 type Props = {
     teams: OnlineTeam[]; userId?: string; initialTeamId?: string; initialTab?: string; initialSetlist?: { id: string; title: string };
@@ -59,10 +59,13 @@ function OnlinePlanning(props: Props) {
         replacedUrl.current = true; // 한 번만 바꿉니다 (바뀐 주소로 다시 그려져도 반복하지 않음)
         const params = new URLSearchParams(searchParams.toString());
         params.set('team', team.id);
+        params.delete('linkSetlistId');
+        params.delete('linkSetlistTitle');
+        params.delete('linkSetlistSongs');
         router.replace(`${pathname}?${params.toString()}`, { scroll: false });
     }, [requestedMissing, searchParams, team.id, pathname, router]);
     // 남의 팀 주소로 들어와 지금 팀을 대신 보여 줄 때는, 주소에 딸려 온 (남의 팀) 콘티로 요청 작성기를 채우지 않습니다.
-    const board = <Board key={team.id} teamId={team.id} members={team.members} userId={props.userId!} online initialTab={props.initialTab} initialSetlist={requestedMissing ? undefined : props.initialSetlist} />;
+    const board = <Board key={`${team.id}:${props.userId}`} teamId={team.id} members={team.members} userId={props.userId!} online initialTab={props.initialTab} initialSetlist={requestedMissing ? undefined : props.initialSetlist} />;
     // 안내를 닫아도 Board가 다시 마운트되지 않도록 같은 트리 모양을 유지합니다.
     return <div className="space-y-4">
         {fallbackNotice ? <Notice tone="warn" className="flex items-start justify-between gap-3">
@@ -77,15 +80,16 @@ function OnlinePlanning(props: Props) {
 function LocalPlanning(props: Props) {
     const raw = useSyncExternalStore(subscribeToTeams, getTeamSnapshot, getTeamServerSnapshot);
     const [selected, setSelected] = useState(props.initialTeamId ?? '');
-    const [actor, setActor] = useState('');
+    const [temporaryActor, setTemporaryActor] = useState<{ teamId: string; userId: string }>();
     const parsed = useMemo(() => { try { return { value: parseTeamSnapshot(raw), error: '' }; } catch (error) { return { value: null, error: error instanceof Error ? error.message : '팀 자료를 읽지 못했습니다.' }; } }, [raw]);
     const teams = parsed.value?.teams ?? [];
     const team = teams.find(item => item.id === selected) ?? teams.find(item => item.id === parsed.value?.activeTeamId) ?? teams[0];
     const teamId = team?.id ?? DEMO_TEAM_ID;
     // 콘티·악보 화면에서 고른 '보는 사람'을 이어받습니다 (같은 브라우저 저장소).
-    useEffect(() => { setActor(readLocalActor(teamId)); }, [teamId]);
+    const storedActor = useSyncExternalStore(subscribeLocalActor, () => readLocalActor(teamId), () => '');
+    const actor = temporaryActor?.teamId === teamId ? temporaryActor.userId : storedActor;
+    const members = useMemo<TeamMember[]>(() => team ? team.members.map((member, index) => ({ userId: member.id, name: member.name, role: member.role, permission: index === 0 ? 'owner' : 'member' })) : demoMembers, [team]);
     if (!parsed.value) return <Notice tone="error">{parsed.error}</Notice>;
-    const members: TeamMember[] = team ? team.members.map((member, index) => ({ userId: member.id, name: member.name, role: member.role, permission: index === 0 ? 'owner' : 'member' })) : demoMembers;
     const userId = members.some(member => member.userId === actor) ? actor : members[0].userId;
     return <div className="space-y-6">
         <section className="space-y-3.5 rounded-3xl bg-muted p-4 sm:p-5">
@@ -97,8 +101,8 @@ function LocalPlanning(props: Props) {
                 <Link className="-my-1 inline-flex min-h-9 shrink-0 items-center rounded-full text-sm font-semibold text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" href="/dashboard/team">로그인하고 온라인 팀 준비하기</Link>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:max-w-xl">
-                <label className="min-w-0"><span className={fieldLabel}>체험 팀</span><Select className={pillSelect} value={teamId} onChange={event => { setSelected(event.target.value); setActor(''); }}>{teams.length ? teams.map(item => <option key={item.id} value={item.id}>{item.name}</option>) : <option value={DEMO_TEAM_ID}>예시 예배팀</option>}</Select></label>
-                <label className="min-w-0"><span className={fieldLabel}>체험할 팀원</span><Select className={pillSelect} value={userId} onChange={event => { setActor(event.target.value); writeLocalActor(teamId, event.target.value); }}>{members.map(member => <option key={member.userId} value={member.userId}>{member.name}{member.permission === 'owner' ? ' · 관리자' : ''}</option>)}</Select></label>
+                <label className="min-w-0"><span className={fieldLabel}>체험 팀</span><Select className={pillSelect} value={teamId} onChange={event => setSelected(event.target.value)}>{teams.length ? teams.map(item => <option key={item.id} value={item.id}>{item.name}</option>) : <option value={DEMO_TEAM_ID}>예시 예배팀</option>}</Select></label>
+                <label className="min-w-0"><span className={fieldLabel}>체험할 팀원</span><Select className={pillSelect} value={userId} onChange={event => { const id = event.target.value; setTemporaryActor(writeLocalActor(teamId, id) ? undefined : { teamId, userId: id }); }}>{members.map(member => <option key={member.userId} value={member.userId}>{member.name}{member.permission === 'owner' ? ' · 관리자' : ''}</option>)}</Select></label>
             </div>
         </section>
         <Board key={`${teamId}:${userId}`} teamId={teamId} members={members} userId={userId} online={false} initialTab={props.initialTab} initialSetlist={!props.initialTeamId || teamId === props.initialTeamId ? props.initialSetlist : undefined} />
@@ -107,68 +111,32 @@ function LocalPlanning(props: Props) {
 function Board({ teamId, members, userId, online, toolbar, initialTab, initialSetlist }: { teamId: string; members: TeamMember[]; userId: string; online: boolean; toolbar?: ReactNode; initialTab?: string; initialSetlist?: Props['initialSetlist'] }) {
     const searchParams = useSearchParams();
     const [inboxOpen, setInboxOpen] = useState(searchParams.get('inbox') === '1');
-    const [state, setState] = useState<PlanningState>(emptyPlanningState);
     const [tab, setTab] = useState<TabId>(TABS.some(item => item.id === initialTab) ? initialTab as TabId : 'schedule');
-    const [loaded, setLoaded] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
     const [message, setMessage] = useState('');
-    const [toast, setToast] = useState('');
-    const revision = useRef(0);
-    const inFlight = useRef(false);
-    const polling = useRef(false);
-    const seen = useRef<Set<string> | null>(null);
-    const key = `worship-planning:v1:${teamId}`;
-    const [roster, setRoster] = useState(members);
-    const receive = useCallback((next: PlanningState) => {
-        if (seen.current) {
-            const newUrgent = next.notifications.find(item => item.urgent && !item.readBy.includes(userId) && !seen.current!.has(item.id));
-            if (newUrgent) setToast(newUrgent.title + ' · ' + newUrgent.body);
-        }
-        seen.current = new Set(next.notifications.map(item => item.id));
-        setState(next); setLoaded(true);
-    }, [userId]);
-    const refresh = useCallback(async () => {
-        if (inFlight.current || polling.current) return;
-        polling.current = true;
-        const current = revision.current;
-        try {
-            const result = online ? await loadPlanningContext(teamId) : { ok: true as const, value: { state: planningForViewer(parsePlanningState(JSON.parse(localStorage.getItem(key) ?? 'null')), members, userId), members } };
-            if (revision.current !== current) return;
-            if (!result.ok) throw new Error(result.error);
-            setRoster(result.value.members); receive(result.value.state); setError('');
-        } catch (cause) { if (revision.current === current) setError(cause instanceof Error ? cause.message : '새 알림을 확인하지 못했습니다. 다시 시도해주세요.'); }
-        finally { polling.current = false; }
-    }, [key, online, receive, members, teamId, userId]);
+    const [dismissedUrgent, setDismissedUrgent] = useState<string>();
+    const loadLocalDeadlines = useCallback(() => ({
+        setlists: readPrototypeLibrary(teamId)?.setlists ?? [],
+        detailsOf: () => null,
+    }), [teamId]);
+    const planning = usePlanning(
+        online ? { kind: 'online', teamId, userId } : { kind: 'local', teamId, members, userId },
+        loadLocalDeadlines,
+    );
+    const { state, busy, error, loaded, latestUrgent, refresh, dispatch } = planning;
+    // team.changed로 서버 명단이 갱신되면 다음 폴링까지 기다리지 않고 권한이 반영된 일정을 읽습니다.
     useEffect(() => {
-        void refresh();
-        const visibleRefresh = () => { if (document.visibilityState === 'visible') void refresh(); };
-        const storage = (event: StorageEvent) => { if (event.key === key || event.key === null) void refresh(); };
-        const timer = online ? setInterval(visibleRefresh, 15000) : undefined;
-        window.addEventListener('focus', visibleRefresh);
-        document.addEventListener('visibilitychange', visibleRefresh);
-        window.addEventListener('storage', storage);
-        window.addEventListener('worship-planning-changed', visibleRefresh);
-        return () => { clearInterval(timer); window.removeEventListener('focus', visibleRefresh); document.removeEventListener('visibilitychange', visibleRefresh); window.removeEventListener('storage', storage); window.removeEventListener('worship-planning-changed', visibleRefresh); };
-    }, [key, online, refresh]);
+        if (online) void refresh();
+    }, [online, members, refresh]);
+    const roster = loaded ? planning.members : members;
+    const toast = latestUrgent && latestUrgent.id !== dismissedUrgent ? latestUrgent.title + ' · ' + latestUrgent.body : '';
+    const dismissToast = () => setDismissedUrgent(latestUrgent?.id);
     const onCommand = useCallback(async (command: PlanningCommand): Promise<boolean> => {
-        if (inFlight.current || !loaded) return false;
-        inFlight.current = true; revision.current++; setBusy(true); setError(''); setMessage('');
-        try {
-            let next: PlanningState;
-            if (online) { const result = await updateTeamPlanning(teamId, command); if (!result.ok) throw new Error(result.error); next = result.value; }
-            else {
-                const full = applyPlanningCommand(parsePlanningState(JSON.parse(localStorage.getItem(key) ?? 'null')), roster, userId, command);
-                localStorage.setItem(key, JSON.stringify(full));
-                next = planningForViewer(full, roster, userId);
-            }
-            receive(next);
-            window.dispatchEvent(new Event('worship-planning-changed'));
-            setMessage(command.type === 'notification.read' || command.type === 'notification.readAll' ? '확인 상태를 저장했습니다.' : online ? '팀에 저장했습니다.' : '이 브라우저에 저장했습니다.');
-            return true;
-        } catch (cause) { setError(cause instanceof Error ? cause.message : '저장하지 못했습니다. 다시 시도해주세요.'); return false; }
-        finally { inFlight.current = false; setBusy(false); }
-    }, [key, loaded, online, receive, roster, teamId, userId]);
+        if (!loaded || busy) return false;
+        setMessage('');
+        const saved = await dispatch(command);
+        if (saved) setMessage(command.type === 'notification.read' || command.type === 'notification.readAll' ? '확인 상태를 저장했습니다.' : online ? '팀에 저장했습니다.' : '이 브라우저에 저장했습니다.');
+        return saved;
+    }, [busy, dispatch, loaded, online]);
 
     const unread = useMemo(() => state.notifications.filter(item => !item.readBy.includes(userId)), [state.notifications, userId]);
     // 일정에 콘티를 따로 고르지 않았으면 같은 날 콘티를 보여 줍니다 (lib/serviceLink · 저장하지 않음).
@@ -187,8 +155,8 @@ function Board({ teamId, members, userId, online, toolbar, initialTab, initialSe
             <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-secondary" />
             <p className="min-w-0 flex-1 basis-48 break-words text-sm font-semibold text-foreground">{toast}</p>
             <div className="ml-auto flex items-center gap-1">
-                <Button type="button" size="xs" onClick={() => { setTab('schedule'); setToast(''); }}>긴급 요청 보기</Button>
-                <Button type="button" variant="ghost" size="icon-xs" aria-label="새 알림 닫기" title="닫기" onClick={() => setToast('')}><X size={15} aria-hidden="true" /></Button>
+                <Button type="button" size="xs" onClick={() => { setTab('schedule'); dismissToast(); }}>긴급 요청 보기</Button>
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="새 알림 닫기" title="닫기" onClick={dismissToast}><X size={15} aria-hidden="true" /></Button>
             </div>
         </div>}
         <details open={inboxOpen} onToggle={event => setInboxOpen(event.currentTarget.open)} className="group border-y border-border/70">
@@ -246,7 +214,7 @@ function Board({ teamId, members, userId, online, toolbar, initialTab, initialSe
             <p role="status" className="mt-2 min-h-5 text-xs font-medium text-muted-foreground">{busy ? '저장 중…' : !loaded ? '준비 자료를 불러오는 중…' : message}</p>
             <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="mt-3">
                 {tab === 'schedule' ? (
-                    <SchedulePanel {...panelProps} />
+                    <SchedulePanel {...panelProps} teamId={teamId} library={library} />
                 ) : tab === 'announcements' ? (
                     <AnnouncementsPanel {...panelProps} />
                 ) : tab === 'rotation' ? (

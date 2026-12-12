@@ -392,7 +392,7 @@ function SongCard({ song, number, setlistId }: { song: ContiSong; number: number
     return (
         <li className={cn('rounded-3xl border p-4', line)}>
             <div className="flex items-start gap-3">
-                <span className="w-6 shrink-0 pt-px text-[15px] font-semibold tabular-nums text-muted-foreground/50">{String(number).padStart(2, '0')}</span>
+                <span className="w-6 shrink-0 pt-px text-[15px] font-semibold tabular-nums text-muted-foreground">{String(number).padStart(2, '0')}</span>
                 <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-3">
                         <h3 className={cn('text-[15px] font-semibold leading-snug', ink)}>{song.title}</h3>
@@ -413,7 +413,7 @@ function SongCard({ song, number, setlistId }: { song: ContiSong; number: number
                                 ))}
                             </ol>
                         ) : (
-                            <p className={cn('text-xs', sub)}>아직 송폼이 없어요{editor ? ' · 편집에서 추가할 수 있어요' : ''}</p>
+                            <p className={cn('text-xs', sub)}>아직 송폼이 없어요{editor && editor.canEdit !== false ? ' · 편집에서 추가할 수 있어요' : ''}</p>
                         )}
                     </div>
 
@@ -448,7 +448,7 @@ function SongCard({ song, number, setlistId }: { song: ContiSong; number: number
 
                     {song.notes.length > 0 && (
                         <div className={cn('mt-3 rounded-2xl px-3.5 py-3', TONE_BLOCK.peach)}>
-                            <p className={cn('flex items-center gap-1.5 text-[11px] font-semibold', TONE_ICON.peach)}>
+                            <p className="flex items-center gap-1.5 text-xs font-semibold text-orange-800 dark:text-orange-300">
                                 <TriangleAlert size={13} aria-hidden="true" />
                                 특이사항
                             </p>
@@ -465,7 +465,7 @@ function SongCard({ song, number, setlistId }: { song: ContiSong; number: number
 
                     {song.transitionNote && (
                         <div className={cn('mt-3 rounded-2xl px-3.5 py-3', TONE_BLOCK.lilac)}>
-                            <p className={cn('flex items-center gap-1.5 text-[11px] font-semibold', TONE_ICON.lilac)}>
+                            <p className="flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-300">
                                 <CornerDownRight size={13} aria-hidden="true" />
                                 다음 곡으로 넘어갈 때
                             </p>
@@ -540,7 +540,7 @@ function SongEditCard({
     return (
         <li className={cn('space-y-4 rounded-3xl border p-4', line)}>
             <div className="flex items-start gap-3">
-                <span className="w-6 shrink-0 pt-px text-[15px] font-semibold tabular-nums text-muted-foreground/50">{String(number).padStart(2, '0')}</span>
+                <span className="w-6 shrink-0 pt-px text-[15px] font-semibold tabular-nums text-muted-foreground">{String(number).padStart(2, '0')}</span>
                 <div className="min-w-0 flex-1">
                     <h3 className={cn('text-[15px] font-semibold leading-snug', ink)}>{song.title}</h3>
                     <p className={cn('mt-0.5 text-xs', sub)}>원곡 Key {song.originalKey || '-'}</p>

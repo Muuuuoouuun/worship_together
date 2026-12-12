@@ -75,7 +75,6 @@ export default function ContiScreen({ openOrder }: { openOrder: (id: string) => 
                                 type="button"
                                 onClick={() => (setlist && setlist.items.length ? openOrder(setlist.id) : setPicked(date))}
                                 aria-pressed={active}
-                                aria-label={`${view.month}월 ${dayOf(date)}일${setlist ? ` 콘티 ${SETLIST_STATUS[setlist.status].label}` : ''}`}
                                 className="flex flex-col items-center gap-1 py-1"
                             >
                                 <span
@@ -84,7 +83,9 @@ export default function ContiScreen({ openOrder }: { openOrder: (id: string) => 
                                         active ? cn(selected, 'font-semibold') : date === today ? todayText : body,
                                     )}
                                 >
+                                    <span className="sr-only">{view.month}월 </span>
                                     {dayOf(date)}
+                                    <span className="sr-only">일{setlist ? ` 콘티 ${SETLIST_STATUS[setlist.status].label}` : ''}</span>
                                 </span>
                                 <span className={cn('size-1.5 rounded-full', setlist ? SETLIST_STATUS[setlist.status].dot : 'bg-transparent')} aria-hidden="true" />
                             </button>

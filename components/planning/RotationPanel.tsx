@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { previewRotationBatchSkips } from '@/lib/planning';
 import { canManagePlanning, planningDate, type PlanningPanelProps, type RotationGroup, type RotationTeam } from '@/types/planning';
 import { worshipRoles, type TeamMember, type WorshipRole } from '@/types/team';
@@ -70,13 +70,15 @@ export default function RotationPanel({ state, members, userId, busy, onCommand 
         }
     };
 
-    // 다가오는 예정 일정 목록
-    const upcomingEvents = useMemo(() => {
-        const now = Date.now();
-        return state.events
-            .filter(e => !e.cancelled && Date.parse(e.endsAt) >= now)
-            .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
-    }, [state.events]);
+    // 일정 탭과 같이 서버 자료에 변화가 없어도 종료한 일정을 목록에서 뺍니다.
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 60_000);
+        return () => clearInterval(timer);
+    }, []);
+    const upcomingEvents = useMemo(() => state.events
+        .filter(e => !e.cancelled && Date.parse(e.endsAt) >= now)
+        .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)), [state.events, now]);
 
     return (
         <section aria-labelledby={headingId} className="min-w-0 space-y-7">

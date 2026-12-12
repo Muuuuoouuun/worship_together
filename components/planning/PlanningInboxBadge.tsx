@@ -1,35 +1,31 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { Bell } from 'lucide-react';
 import { loadPlanningInbox } from '@/actions/planningActions';
+import { linkedTeamId } from '@/lib/teamSelection';
 import { cn } from '@/lib/utils';
 
-function readTeamCookie() {
-    if (typeof document === 'undefined') return '';
-    const match = document.cookie.match(/(?:^|; )wt_team=([^;]*)/);
-    try { return match ? decodeURIComponent(match[1]) : ''; } catch { return ''; }
+export default function PlanningInboxBadge() {
+    const pathname = usePathname();
+    const requested = linkedTeamId(useSearchParams());
+    // 주소에 팀이 없으면 서버가 HttpOnly 쿠키로 본문에 표시한 팀을 찾습니다.
+    const viewing = pathname === '/dashboard/planning' ? requested ?? '' : undefined;
+    return <InboxPoller key={viewing === undefined ? 'all' : `planning:${viewing}`} viewing={viewing} />;
 }
 
-export default function PlanningInboxBadge() {
+function InboxPoller({ viewing }: { viewing?: string }) {
     const [inbox, setInbox] = useState<{ count: number; urgent: number; teamId?: string; target?: string; title?: string } | null>(null);
     const [failed, setFailed] = useState(false);
-    const pathname = usePathname();
-    const searchTeam = useSearchParams().get('team');
-    // 일정·요청 화면에서는 지금 보는 팀의 알림이 본문 '내 알림'에 있으므로, 다른 팀 알림만 배지로 알립니다.
-    const onPlanning = Boolean(pathname?.startsWith('/dashboard/planning'));
-    const viewing = onPlanning ? (searchTeam || readTeamCookie()) : undefined;
-    const viewingRef = useRef(viewing);
-    useEffect(() => { viewingRef.current = viewing; window.dispatchEvent(new Event('worship-planning-changed')); }, [viewing]);
     useEffect(() => {
         let active = true, pending = false;
         async function refresh() {
             if (pending || document.visibilityState !== 'visible') return;
             pending = true;
             try {
-                const result = await loadPlanningInbox(viewingRef.current);
+                const result = await loadPlanningInbox(viewing);
                 if (active) { if (result.ok) { setInbox(result.value); setFailed(false); } else setFailed(true); }
             } catch { if (active) setFailed(true); }
             finally { pending = false; }
@@ -40,7 +36,7 @@ export default function PlanningInboxBadge() {
         document.addEventListener('visibilitychange', refresh);
         window.addEventListener('worship-planning-changed', refresh);
         return () => { active = false; clearInterval(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('worship-planning-changed', refresh); };
-    }, []);
+    }, [viewing]);
     if (!inbox?.count && !failed) return null;
     const href = `/dashboard/planning?team=${encodeURIComponent(inbox?.teamId ?? '')}&tab=${inbox?.target ?? 'schedule'}&inbox=1`;
     const label = failed ? '알림 연결 확인 필요' : inbox?.urgent ? `긴급 미확인 ${inbox.urgent}건` : `새 알림 ${inbox?.count}건`;

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { providerUserId } from '../lib/authConfig';
+import { planningInbox as inbox } from '../lib/server/planningInbox';
 import { TeamRepository } from '../lib/server/teamRepository';
-import type { PlanningNotification, ScheduleInput } from '../types/planning';
+import type { ScheduleInput } from '../types/planning';
 
 /**
  * 로그인 → 팀 → 알림 흐름을 서버 저장소 수준에서 한 번에 검증합니다.
  * 신원은 lib/authConfig.ts 의 providerUserId 와 같은 규칙(제공자:계정ID 해시)으로 만들고,
- * 알림 집계는 actions/planningActions.ts 의 loadPlanningInbox 와 같은 방식으로 셉니다.
+ * 알림 집계는 actions/planningActions.ts 의 loadPlanningInbox 와 같은 함수를 사용합니다.
  */
 const leader = { id: providerUserId('google', 'e2e-leader'), name: '테스트 리더' };
 const keys = { id: providerUserId('naver', 'e2e-keys'), name: '테스트 건반' };
@@ -17,13 +18,6 @@ const worship: ScheduleInput = {
     title: '주일 2부 예배', kind: 'worship', location: '본당',
     startsAt: '2026-11-08T11:00:00+09:00', endsAt: '2026-11-08T12:30:00+09:00', notes: '',
 };
-
-function inbox(repo: TeamRepository, userId: string) {
-    const unread = repo.list(userId).flatMap(team => repo.planning(team.id, userId).notifications
-        .filter(item => !item.readBy.includes(userId)).map(item => ({ ...item, teamId: team.id })));
-    unread.sort((a, b) => Number(b.urgent) - Number(a.urgent) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return { count: unread.length, urgent: unread.filter(item => item.urgent).length, first: unread[0] as (PlanningNotification & { teamId: string }) | undefined };
-}
 
 function setup(t: TestContext) {
     const repo = new TeamRepository(':memory:');
@@ -108,6 +102,29 @@ test('배지 집계는 가입한 모든 팀을 합산하고 팀별로 링크 대
     // readAll 은 호출한 팀 한 곳에만 적용됩니다 (배지 합계와 다를 수 있음)
     repo.updatePlanning(second.id, keys.id, { type: 'notification.readAll' });
     assert.equal(inbox(repo, keys.id).count, 1);
+});
+
+test('일정 배지는 실제 본문 팀만 제외한다. 주소에 팀이 없거나 접근할 수 없으면 서버가 고른 팀을 쓴다', (t) => {
+    const repo = setup(t);
+    for (const name of ['주일팀', '수요팀']) {
+        const team = repo.create(name, leader);
+        repo.join(repo.createInvite(team.id, leader.id).token, keys);
+        repo.updatePlanning(team.id, leader.id, { type: 'event.save', input: worship });
+    }
+    const [first, selected] = repo.list(keys.id);
+    const foreign = repo.create('다른 계정 팀', outsider);
+    const visible = (requested?: string, remembered = selected.id) => {
+        const summary = inbox(repo, keys.id, requested, remembered);
+        assert.equal(summary.count, 1);
+        return summary.first?.teamId;
+    };
+    assert.equal(visible(''), first.id, '주소에 팀이 없으면 첫 팀이 아닌 실제 선택 팀을 제외');
+    assert.equal(visible(foreign.id), first.id, '비소속 링크는 선택 팀을 대신 표시');
+    assert.equal(visible(first.id), selected.id, '가입한 팀 링크는 기존 선택보다 우선');
+    assert.equal(visible('', first.id), selected.id, '수동으로 팀을 바꾸면 배지 링크도 변경');
+    assert.equal(visible('', foreign.id), selected.id, '다른 계정의 쿠키는 무시하고 첫 팀 사용');
+    assert.equal(inbox(repo, keys.id, undefined, selected.id).count, 2, '일정 외 화면은 모든 팀을 집계');
+    assert.equal(inbox(repo, outsider.id, selected.id, first.id).count, 0, '다른 계정의 알림은 집계하지 않음');
 });
 
 test('팀원이 아닌 사람, 탈퇴한 팀원, 취소된 초대는 팀 자료와 알림에 접근할 수 없다', (t) => {

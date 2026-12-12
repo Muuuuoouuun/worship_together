@@ -5,7 +5,9 @@ import path from 'node:path';
 import { applyPlanningCommand, parsePlanningState, planningForViewer } from '../planning';
 import { DEFAULT_POLICY, parsePolicy, type TeamPolicy } from '../permissions';
 import type { PlanningCommand, PlanningNotification, PlanningState } from '../../types/planning';
-import type { DueDeadlineNotice } from '../contiDeadline';
+import { activeEta, deadlineSettingsOf, inQuietHours, openNudges, type DueDeadlineNotice } from '../contiDeadline';
+import { contiSources } from './notices';
+import type { TeamDocs } from './teamDocs';
 import type { InvitationPreview, OnlineTeam, TeamIdentity, TeamMember, UserProfile, WorshipRole } from '../../types/team';
 import { writeTransaction } from './sqliteRetry';
 
@@ -126,12 +128,12 @@ export class TeamRepository {
         return this.applyPlanning(teamId, userId, command).state;
     }
     /** 저장하고, 이번 명령으로 새로 생긴 알림도 돌려줍니다 — 받는 사람 화면에 바로 띄우도록 */
-    applyPlanning(teamId: string, userId: string, command: PlanningCommand | unknown): { state: PlanningState; created: PlanningNotification[] } {
+    applyPlanning(teamId: string, userId: string, command: PlanningCommand | unknown, docs?: Pick<TeamDocs, 'raw'>): { state: PlanningState; created: PlanningNotification[] } {
         return this.write(() => {
             const members = this.planningMembers(teamId, userId);
             const previous = this.readPlanning(teamId);
             const policy = this.policy(teamId);
-            const state = applyPlanningCommand(previous, members, userId, command, policy);
+            const state = applyPlanningCommand(previous, members, userId, command, policy, new Date(), () => contiSources(docs, teamId));
             this.db.prepare('INSERT INTO online_planning(team_id, state_json) VALUES (?, ?) ON CONFLICT(team_id) DO UPDATE SET state_json = excluded.state_json').run(teamId, JSON.stringify(state));
             const before = new Set(previous.notifications.map((item) => item.id));
             return { state: planningForViewer(state, members, userId, policy), created: state.notifications.filter((item) => !before.has(item.id)) };
@@ -154,37 +156,59 @@ export class TeamRepository {
      * 콘티 마감 예약 알림을 한 번에 저장합니다. due 가 돌려준 알림을 더하고 보낸 기록을 남기며,
      * 밤 시간이라 미뤄 둔 알림 중 보낼 때가 된 것도 함께 돌려줍니다 (받는 사람에게 보내도록).
      */
-    sweepDeadlines(teamId: string, due: (input: { state: PlanningState; members: TeamMember[]; policy: TeamPolicy }) => DueDeadlineNotice[], now: number): PlanningNotification[] {
-        return this.db.transaction(() => {
-            const state = this.readPlanning(teamId);
-            const members = this.db.prepare('SELECT user_id AS userId, name, role, permission FROM online_members WHERE team_id = ?').all(teamId) as TeamMember[];
-            const notices = due({ state, members, policy: this.policy(teamId) });
+    sweepDeadlines(teamId: string, due: (input: { state: PlanningState; members: TeamMember[] }) => DueDeadlineNotice[], now: number): PlanningNotification[] {
+        return this.write(() => {
+            const { state, members } = this.planningSnapshot(teamId);
+            const settings = deadlineSettingsOf(state);
+            if (settings.quietHours && inQuietHours(now)) return [];
+            const notices = due({ state, members });
             const stamp = new Date(now).toISOString();
             // 알림 목록처럼 최신이 앞 (보낼 때 뒤집어 만든 순서대로 보냄)
             const created = notices.map((item): PlanningNotification => ({ id: randomUUID(), title: item.title, body: item.body, urgent: item.urgent, target: item.target, entityId: item.entityId, recipientIds: [...new Set(item.recipientIds)], readBy: [], createdAt: stamp })).reverse();
-            const ready = state.notifications.filter((item) => item.deliverAt && Date.parse(item.deliverAt) <= now);
-            if (!created.length && !ready.length) return [];
-            for (const item of ready) delete item.deliverAt;
+            const pending = state.notifications.filter(item => item.deliverAt && Date.parse(item.deliverAt) <= now);
+            if (!created.length && !pending.length) return [];
+            const ready: PlanningNotification[] = [];
+            for (const item of pending) {
+                delete item.deliverAt;
+                // 밤새 취소·확정되거나 더 최근 예정 시간이 올라온 경우엔 예전 내용을 다시 보내지 않습니다.
+                if (item.target === 'deadline') {
+                    if (!settings.enabled) continue;
+                    if (item.entityId.startsWith('event:') && !state.events.some(event => `event:${event.id}` === item.entityId && !event.cancelled && Date.parse(event.startsAt) > now)) continue;
+                    const eta = activeEta(state, item.entityId, now);
+                    if (item.groupKey) {
+                        if (eta || !openNudges(state, item.entityId).length) continue;
+                    } else if (eta?.at !== item.createdAt) continue;
+                }
+                // 보관함의 수신 기록은 유지하되 이미 읽었거나 팀을 나간 사람에겐 푸시하지 않습니다.
+                const recipientIds = item.recipientIds.filter(id => !item.readBy.includes(id) && members.some(member => member.userId === id));
+                if (recipientIds.length) ready.push({ ...item, recipientIds });
+            }
             state.notifications = [...created, ...state.notifications].slice(0, 500);
-            if (notices.length) state.deadline = { ...state.deadline, log: [...(state.deadline?.log ?? []), ...notices.map((item) => ({ id: item.logId, at: stamp }))].slice(-300) };
+            if (notices.length) {
+                // 건수로 자르면 한꺼번에 300건이 넘는 팀에서 다음 확인 때 같은 알림이 다시 갑니다.
+                const active = (state.deadline?.log ?? []).filter(item => !item.serviceAt || Date.parse(item.serviceAt) > now);
+                state.deadline = { ...state.deadline, log: [...active, ...notices.map(item => ({ id: item.logId, at: stamp, serviceAt: item.serviceAt }))] };
+            }
             this.db.prepare('INSERT INTO online_planning(team_id, state_json) VALUES (?, ?) ON CONFLICT(team_id) DO UPDATE SET state_json = excluded.state_json').run(teamId, JSON.stringify(state));
             return [...created, ...ready];
-        })();
+        });
     }
     /** 콘티가 확정되면 그 예배 콘티에 대한 열린 요청을 완료하고, 요청한 사람을 돌려줍니다 (확정 알림을 받도록). */
     resolveNudges(teamId: string, keys: readonly string[]): string[] {
         if (!keys.length) return [];
-        return this.db.transaction(() => {
+        return this.write(() => {
             const state = this.readPlanning(teamId);
             const now = new Date().toISOString();
             const open = state.requests.filter((item) => item.deadlineKey && keys.includes(item.deadlineKey) && item.status !== 'resolved');
             const etas = state.deadline?.etas?.filter((item) => !keys.includes(item.key));
-            if (!open.length && etas?.length === state.deadline?.etas?.length) return [];
+            const pending = state.notifications.filter(item => item.target === 'deadline' && item.deliverAt && keys.includes(item.entityId));
+            if (!open.length && !pending.length && etas?.length === state.deadline?.etas?.length) return [];
             for (const item of open) { item.status = 'resolved'; item.updatedAt = now; }
+            for (const item of pending) delete item.deliverAt;
             if (state.deadline) state.deadline = { ...state.deadline, etas };
             this.db.prepare('INSERT INTO online_planning(team_id, state_json) VALUES (?, ?) ON CONFLICT(team_id) DO UPDATE SET state_json = excluded.state_json').run(teamId, JSON.stringify(state));
             return [...new Set(open.map((item) => item.authorId))];
-        })();
+        });
     }
     /** 일정 명령이 아닌 곳(콘티 저장 등)에서 생긴 알림을 알림 목록에 더합니다. */
     addNotices(teamId: string, items: Array<Pick<PlanningNotification, 'title' | 'body' | 'target' | 'entityId' | 'recipientIds'> & { urgent?: boolean }>): PlanningNotification[] {

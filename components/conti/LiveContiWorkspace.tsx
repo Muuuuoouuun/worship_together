@@ -20,7 +20,7 @@ export default function LiveContiWorkspace(props: Props) {
         <div className="flex flex-col gap-5">
             <PageHeader
                 title="콘티·악보"
-                description={source.kind === 'server' ? '팀 콘티의 마감과 이번 주 곡 순서·송폼·특이사항을 확인하세요.' : '곡 보관함에 저장된 콘티와 이번 주 곡 순서·송폼·특이사항을 확인하세요.'}
+                description={source.kind === 'online' || source.kind === 'server' ? '팀 콘티의 마감과 이번 주 곡 순서·송폼·특이사항을 확인하세요.' : '곡 보관함에 저장된 콘티와 이번 주 곡 순서·송폼·특이사항을 확인하세요.'}
                 actions={
                     <>
                     {source.teams.length > 1 && (

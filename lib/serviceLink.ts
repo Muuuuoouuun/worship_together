@@ -1,4 +1,5 @@
-import { planningDay, planningTime, type TeamSchedule } from '../types/planning';
+import { planningDay, planningTime, type PlanningCommand, type TeamSchedule } from '../types/planning';
+import { isPlaceholderMember } from '../types/team';
 
 /*
  * 일정 ↔ 콘티 연결 규칙. 서버(콘티 알림 받는 사람 찾기)와 화면(내 일정에서 콘티로 가기)이 같은 규칙을 씁니다.
@@ -64,6 +65,40 @@ export interface LibrarySetlistSummary {
     worship_date: string;
     /** 곡 제목 (순서대로) */
     songs: string[];
+}
+
+/** 보관함에서 직접 연결할 때는 같은 한국 날짜의 가장 가까운 예배만 추천합니다. */
+export function setlistLinkChoices<T extends LinkableEvent & { id: string }>(
+    events: readonly T[], setlist: Pick<LibrarySetlistSummary, 'id' | 'worship_date'>, now: number,
+) {
+    const choices = events
+        .filter(event => event.kind === 'worship' && !event.cancelled && Date.parse(event.startsAt) > now)
+        .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+    const day = planningDay(setlist.worship_date);
+    const gap = (event: T) => Math.abs(Date.parse(event.startsAt) - Date.parse(setlist.worship_date));
+    const [closest, second] = choices.filter(event => planningDay(event.startsAt) === day).sort((a, b) => gap(a) - gap(b));
+    // 시각이 같은 후보가 여럿이거나 다른 콘티가 있으면 직접 선택해야 합니다.
+    const suggested = closest && (!second || gap(closest) < gap(second)) && (!closest.setlistId || closest.setlistId === setlist.id)
+        ? closest.id : '';
+    return { choices, suggested };
+}
+
+/** 당번에게만 보내는 알림입니다. 배정이 없을 때 팀 전체로 넓히지 않습니다. */
+export function setlistDutyIds(event: Pick<TeamSchedule, 'slots'>, sender: string) {
+    return [...new Set(event.slots.flatMap(({ memberId, attendance }) =>
+        memberId && memberId !== sender && attendance !== 'absent' && !isPlaceholderMember(memberId) ? [memberId] : []))];
+}
+
+export function linkSetlistCommand(event: Pick<TeamSchedule, 'id' | 'startsAt'>, setlist: LibrarySetlistSummary): Extract<PlanningCommand, { type: 'event.updateSetlist' }> {
+    return {
+        type: 'event.updateSetlist',
+        eventId: event.id,
+        setlistId: setlist.id,
+        setlistTitle: setlist.title.trim().slice(0, 120),
+        setlistSongs: setlist.songs.slice(0, 30).map(title => title.trim().slice(0, 100)),
+        linkSnapshot: { startsAt: event.startsAt, worshipDate: setlist.worship_date },
+        notifyDuty: true,
+    };
 }
 
 /** 곡 보관함(브라우저 저장소 · 서버 문서)에서 콘티 요약을 만듭니다. */

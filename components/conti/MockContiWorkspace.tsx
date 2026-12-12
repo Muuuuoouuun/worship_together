@@ -12,7 +12,7 @@ import { useMemoryPlanning } from './usePlanning';
 export default function MockContiWorkspace({ initialScreen, mode }: { initialScreen: ScreenId; mode: WorkspaceMode }) {
     const [initial] = useState(buildMockPlanningState);
     const [feedSeenAt, setFeedSeenAt] = useState<string>(MOCK_FEED_SEEN_AT);
-    const planning = useMemoryPlanning(initial, MOCK_MEMBERS, MOCK_VIEWER_ID);
+    const planning = useMemoryPlanning(initial, MOCK_MEMBERS, MOCK_VIEWER_ID, MOCK_NOW, SETLISTS);
 
     const data = useMemo<ContiData>(() => {
         const built = buildPlanningView({ state: planning.state, members: planning.members, userId: MOCK_VIEWER_ID, today: TODAY, now: MOCK_NOW, setlists: SETLISTS, feedSeenAt });

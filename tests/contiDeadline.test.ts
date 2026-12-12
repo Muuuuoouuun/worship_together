@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPlanningCommand, planningForViewer } from '../lib/planning';
-import { ANONYMOUS_AUTHOR, DEFAULT_DEADLINE_SETTINGS, afterQuietHours, deadlineAt, deadlineDay, deadlineStage, deadlineTargets, dueDeadlineNotices, nudgeTitle, type DeadlineSources } from '../lib/contiDeadline';
+import { applyPlanningCommand, parsePlanningState, planningForViewer } from '../lib/planning';
+import { ANONYMOUS_AUTHOR, DEFAULT_DEADLINE_SETTINGS, afterQuietHours, deadlineAt, deadlineDay, deadlineStage, deadlineTargets, dueDeadlineNotices, nudgeTitle, openNudges, type DeadlineSources } from '../lib/contiDeadline';
+import { planningEventActor } from '../lib/server/notices';
 import { contiNotices, CONTI_DRAFT_TITLE } from '../lib/contiNotices';
 import { emptyPlanningState, type PlanningCommand, type PlanningState } from '../types/planning';
 import type { TeamMember } from '../types/team';
@@ -47,6 +48,20 @@ test('밤 23:00–07:00 은 아침 7시로 미룹니다', () => {
     assert.equal(new Date(afterQuietHours(Date.parse('2026-10-28T03:00:00+09:00'))).toISOString(), '2026-10-27T22:00:00.000Z');
     const noon = Date.parse('2026-10-28T12:00:00+09:00');
     assert.equal(afterQuietHours(noon), noon);
+});
+
+test('한밤중에 서버를 다시 켜도 낮에 놓친 알림은 아침까지 보류하고, 같은 단계는 한 번만 알림', () => {
+    const { state } = seed();
+    const pending = (when: string, quietHours = true) => {
+        const settings = { ...DEFAULT_DEADLINE_SETTINGS, quietHours, reminders: ['dayBefore', 'dayBefore'] as ['dayBefore', 'dayBefore'] };
+        const snapshot = { ...state, deadline: { settings } };
+        return dueDeadlineNotices({ ...sources(snapshot), state: snapshot, now: Date.parse(when), managerIds: ['u-admin'], leaderIds: ['u-lead'] });
+    };
+    assert.equal(pending('2026-10-26T22:59:59+09:00').length, 1);
+    assert.equal(pending('2026-10-26T23:00:00+09:00').length, 0);
+    assert.equal(pending('2026-10-27T06:59:59+09:00').length, 0);
+    assert.equal(pending('2026-10-27T07:00:00+09:00').length, 1);
+    assert.equal(pending('2026-10-27T02:30:00+09:00', false).length, 1);
 });
 
 test('마감 대상: 예배 일정 + 연결된 콘티, 콘티 담당은 같은 이름의 팀원', () => {
@@ -191,11 +206,76 @@ test('초안 공유는 배치된 팀원에게 알림, 확정에서 되돌린 초
 test('콘티 요청을 취소하면 인도자 묶음 알림도 남은 요청에 맞춰 고침', () => {
     const { state: seeded, eventId } = seed();
     let state = send(seeded, 'u-bass', nudge(eventId), at('2026-10-28T08:00:00+09:00'));
-    state = send(state, 'u-keys', nudge(eventId), at('2026-10-28T08:10:00+09:00'));
+    state = send(state, 'u-keys', nudge(eventId, { message: '취소될 요청 내용' }), at('2026-10-28T08:10:00+09:00'));
     const group = `nudge:event:${eventId}`;
     assert.equal(state.notifications.find((item) => item.groupKey === group)!.title, '정다윗님 외 1명이 콘티를 요청했어요');
     state = send(state, 'u-keys', { type: 'request.delete', requestId: state.requests.find((item) => item.authorId === 'u-keys')!.id }, at('2026-10-28T08:20:00+09:00'));
     assert.equal(state.notifications.find((item) => item.groupKey === group)!.title, '윤사랑님이 콘티를 요청했어요');
+    assert.equal(state.notifications.find((item) => item.groupKey === group)!.body, '주일 2부 예배 · 미리 연습하고 싶어요');
     state = send(state, 'u-bass', { type: 'request.delete', requestId: state.requests.find((item) => item.authorId === 'u-bass')!.id }, at('2026-10-28T08:30:00+09:00'));
     assert.equal(state.notifications.filter((item) => item.groupKey === group).length, 0);
+});
+
+test('이름을 숨기면 요청·답글·취소 소식과 답글 작성자에서도 요청자의 ID를 감춤', () => {
+    const { state, eventId } = seed();
+    const command = nudge(eventId, { anonymous: true });
+    const requested = send(state, 'u-keys', command);
+    const requestId = requested.requests[0].id;
+    const reply = { type: 'request.reply', requestId, body: '추가 질문' } as const;
+    const replied = send(send(requested, 'u-keys', reply), 'u-lead', { ...reply, body: '인도자 답변' });
+    for (const recipient of ['u-lead', 'u-admin']) {
+        const visible = planningForViewer(replied, members, recipient).requests[0];
+        assert.equal(visible.authorId, ANONYMOUS_AUTHOR);
+        assert.deepEqual(visible.replies.map(item => item.authorId), [ANONYMOUS_AUTHOR, 'u-lead']);
+    }
+    assert.equal(planningForViewer(replied, members, 'u-keys').requests[0].replies[0].authorId, 'u-keys');
+    assert.equal(planningForViewer(replied, members, 'u-bass').requests[0].replies.length, 0);
+    assert.equal(planningEventActor(command, 'u-keys'), ANONYMOUS_AUTHOR);
+    assert.equal(planningEventActor(reply, 'u-keys'), ANONYMOUS_AUTHOR);
+    assert.equal(planningEventActor({ type: 'request.delete', requestId }, 'u-keys'), ANONYMOUS_AUTHOR);
+    assert.equal(planningEventActor({ type: 'event.cancel', eventId }, 'u-admin'), 'u-admin');
+});
+
+test('같은 사람이 밤에 재요청해도 한 명으로 집계하고 아침에 보낼 알림도 하나만 남김', () => {
+    const { state, eventId } = seed();
+    const first = send(state, 'u-bass', nudge(eventId), at('2026-10-27T23:30:00+09:00'));
+    const renewed = send(first, 'u-bass', nudge(eventId, { anonymous: true, message: '새로 보낸 글' }), at('2026-10-28T02:30:00+09:00'));
+    assert.equal(openNudges(renewed, `event:${eventId}`).length, 1);
+    assert.equal(renewed.requests[1].status, 'resolved');
+    const deferred = renewed.notifications.filter(item => item.deliverAt);
+    assert.equal(deferred.length, 1);
+    assert.equal(deferred[0].title, '팀원 1명이 콘티를 요청했어요');
+    assert.match(deferred[0].body, /새로 보낸 글/);
+    assert.throws(() => send(first, 'u-lead', nudge(eventId)), /본인이 담당/);
+});
+
+test('취소해도 최초 요청 기준으로 간격을 지키고 다른 사람에게는 익명 취소 기록을 보내지 않음', () => {
+    const { state, eventId } = seed();
+    const command = nudge(eventId, { anonymous: true });
+    const first = send(state, 'u-bass', command, at('2026-10-27T18:00:00+09:00'));
+    const cancelled = parsePlanningState(send(first, 'u-bass', { type: 'request.delete', requestId: first.requests[0].id }, at('2026-10-27T18:10:00+09:00')));
+    assert.equal(cancelled.requests.length, 0);
+    assert.deepEqual(planningForViewer(cancelled, members, 'u-admin').deadline?.cancelledNudges, []);
+    assert.equal(planningForViewer(cancelled, members, 'u-bass').deadline?.cancelledNudges?.length, 1);
+    assert.throws(() => send(cancelled, 'u-bass', command, at('2026-10-27T20:59:00+09:00')), /다시 요청/);
+    const retried = send(cancelled, 'u-bass', command, at('2026-10-27T21:00:00+09:00'));
+    assert.equal(retried.requests.length, 1);
+    assert.deepEqual(retried.deadline?.cancelledNudges, []);
+});
+
+test('담당 미정으로 여러 인도자가 받으면 각각 요청 내용을 읽고 답할 수 있음', () => {
+    const { state, eventId } = seed();
+    const requested = parsePlanningState(send(state, 'u-bass', nudge(eventId, { anonymous: true, leaderId: null })));
+    assert.deepEqual(requested.notifications[0].recipientIds, ['u-admin', 'u-lead']);
+    for (const userId of ['u-admin', 'u-lead']) {
+        const view = planningForViewer(requested, members, userId);
+        assert.equal(view.requests[0].leaderId, userId);
+        assert.equal(view.requests[0].body, '미리 연습하고 싶어요');
+        assert.equal(view.requests[0].authorId, ANONYMOUS_AUTHOR);
+        assert.equal(view.requests[0].additionalLeaderIds, undefined);
+        assert.deepEqual(view.notifications[0].recipientIds, [userId]);
+        const response = send(requested, userId, { type: 'request.reply', requestId: requested.requests[0].id, body: '확인했어요' });
+        assert.ok(response.notifications[0].recipientIds.includes('u-bass'));
+    }
+    assert.equal(planningForViewer(requested, members, 'u-sound').requests[0].body, '');
 });

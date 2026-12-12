@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClientId } from '@/lib/clientId';
 import { DEMO_SESSION_ID, DEMO_TEAM_ID } from '@/lib/constants';
@@ -154,9 +154,14 @@ function legacyOf(setlist: LibrarySetlist) {
     return { title: setlist.title, createdAt: setlist.created_at };
 }
 
-function load(source: Source, now: Date): Loaded {
+function loadSetlists(source: Source) {
     const library = source.kind === 'server' ? source.seed : readPrototypeLibrary(source.teamId) ?? source.seed;
     const details = Object.fromEntries(library.setlists.map((setlist) => [setlist.id, readSetlistDetails(source.teamId, setlist.id, legacyOf(setlist))]));
+    return { library, details };
+}
+
+function load(source: Source, now: Date): Loaded {
+    const { library, details } = loadSetlists(source);
     const forms = Object.fromEntries(library.songs.map((song) => [song.id, readSongForm(song.id, source.teamId)]));
     const links = readSongLinks(source.teamId);
     const today = seoulDateTime(now).date;
@@ -237,7 +242,12 @@ export function useLiveContiData(props: LiveContiInputs): LiveContiResult {
         return { kind: 'demo', teamId: DEMO_TEAM_ID, teamName: null, teams: [], roster: [], seed: seedFrom(DEMO_TEAM_ID, props.initialSongs, props.initialSetlists), ...local(DEMO_TEAM_ID, demoMembers) };
     }, [props.onlineTeams, props.hasBackend, props.initialSongs, props.initialSetlists, props.viewerId, onlineId, rawTeams, viewerChoice, isClient]);
 
-    const planning = usePlanning(source.planning);
+    // 다른 탭에서 바꾼 담당이나 확정 상태를 놓치지 않도록 저장 직전에 다시 읽습니다.
+    const loadLocalDeadlines = useCallback(() => {
+        const { library, details } = loadSetlists(source);
+        return { setlists: library.setlists, detailsOf: (id: string) => details[id] ?? null };
+    }, [source]);
+    const planning = usePlanning(source.planning, loadLocalDeadlines);
     const planningTeamId = source.planning.kind === 'none' ? source.teamId : source.planning.teamId;
     const [feedSeenAt, setFeedSeenAt] = useState<Record<string, string | null>>({});
     /** 코멘트 작성자 이름: 팀 명단의 내 이름 (로그인 없이 볼 때는 '보는 사람') */

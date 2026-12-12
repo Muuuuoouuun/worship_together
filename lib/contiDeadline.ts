@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { isPlaceholderMember, type TeamMember } from '../types/team';
 import { planningDate, planningDay, planningTime, type PlanningNotification, type PlanningState, type SetlistRequest, type TeamSchedule } from '../types/planning';
-import { eventsForSetlist, linkableFromLibrary, linkedSetlistId, type LinkableSetlist } from './serviceLink';
+import { linkableFromLibrary, linkedSetlistId } from './serviceLink';
 
 /*
  * 콘티 마감 알림 · 인도자에게 콘티 요청 (docs/setlist-deadline-notifications.md).
@@ -148,8 +148,10 @@ const statusOf = (setlist: LibrarySetlistLike | undefined, details: SetlistDetai
 export function deadlineTargets(sources: DeadlineSources): DeadlineTarget[] {
     const settings = deadlineSettingsOf(sources.state);
     const overrides = sources.state.deadline?.overrides ?? [];
-    const linkable: LinkableSetlist[] = sources.setlists.map(linkableFromLibrary);
-    const isMember = (id: string | null | undefined): id is string => Boolean(id) && !isPlaceholderMember(id!) && sources.members.some((member) => member.userId === id);
+    const linkable = sources.setlists.map(linkableFromLibrary);
+    const setlistById = new Map(sources.setlists.map(item => [item.id, item]));
+    const activeIds = new Set(sources.members.filter(member => !isPlaceholderMember(member.userId)).map(member => member.userId));
+    const isMember = (id: string | null | undefined): id is string => typeof id === 'string' && activeIds.has(id);
     const serving = (events: readonly TeamSchedule[]) => [...new Set(events.flatMap((event) => event.slots.filter((slot) => slot.memberId && slot.attendance !== 'absent').map((slot) => slot.memberId!)))].filter(isMember);
     const deadlineFor = (key: string, serviceAt: string) => overrides.find((item) => item.key === key)?.at ?? deadlineAt(serviceAt, settings.rule);
     /** 콘티 담당은 이름으로 적혀 있어(콘티 세부의 owner) 같은 이름의 팀원을 찾습니다. */
@@ -160,14 +162,24 @@ export function deadlineTargets(sources: DeadlineSources): DeadlineTarget[] {
     };
     const targets: DeadlineTarget[] = [];
     const linkedSetlists = new Set<string>();
+    // 예배·연습을 콘티별로 한 번씩만 연결합니다. 매분 전체 일정을 콘티 수만큼 다시 순회하지 않습니다.
+    const eventLinks = new Map<string, string>();
+    const preparing = new Map<string, TeamSchedule[]>();
+    for (const event of sources.events) {
+        const setlistId = linkedSetlistId(event, linkable);
+        if (!setlistId) continue;
+        eventLinks.set(event.id, setlistId);
+        const group = preparing.get(setlistId);
+        if (group) group.push(event);
+        else preparing.set(setlistId, [event]);
+    }
 
     for (const event of sources.events) {
         if (event.cancelled || event.kind !== 'worship') continue;
-        const setlistId = linkedSetlistId(event, linkable);
-        const setlist = setlistId ? sources.setlists.find((item) => item.id === setlistId) : undefined;
+        const setlistId = eventLinks.get(event.id);
+        const setlist = setlistId ? setlistById.get(setlistId) : undefined;
         if (setlistId) linkedSetlists.add(setlistId);
         const details = setlistId ? sources.detailsOf(setlistId) : null;
-        const preparing = setlistId ? eventsForSetlist(setlistId, sources.events.filter((item) => !item.cancelled), linkable) : [event];
         const leaderSlot = event.slots.find((slot) => slot.role === 'leader' && slot.attendance !== 'absent' && isMember(slot.memberId));
         const key = `event:${event.id}`;
         targets.push({
@@ -178,7 +190,7 @@ export function deadlineTargets(sources: DeadlineSources): DeadlineTarget[] {
             setlistId: setlistId ?? null,
             setlistTitle: setlist?.title ?? null,
             leaderId: ownerId(details) ?? leaderSlot?.memberId ?? null,
-            assignedIds: serving(preparing.length ? preparing : [event]),
+            assignedIds: serving(setlistId ? preparing.get(setlistId) ?? [event] : [event]),
             status: statusOf(setlist, details),
             songCount: setlist?.song_order?.length ?? 0,
             deadlineAt: deadlineFor(key, event.startsAt),
@@ -196,7 +208,7 @@ export function deadlineTargets(sources: DeadlineSources): DeadlineTarget[] {
             setlistId: setlist.id,
             setlistTitle: setlist.title,
             leaderId: ownerId(details),
-            assignedIds: serving(eventsForSetlist(setlist.id, sources.events.filter((item) => !item.cancelled), linkable)),
+            assignedIds: serving(preparing.get(setlist.id) ?? []),
             status: statusOf(setlist, details),
             songCount: setlist.song_order?.length ?? 0,
             deadlineAt: deadlineFor(key, setlist.worship_date),
@@ -227,8 +239,14 @@ export function activeEta(state: Pick<PlanningState, 'deadline'>, key: string, n
 /** 이 팀원이 다시 요청할 수 있는 시각 (지금 가능하면 null) */
 export function nudgeAvailableAt(state: Pick<PlanningState, 'requests' | 'deadline'>, key: string, userId: string, now: number): number | null {
     const gap = deadlineSettingsOf(state).nudgeCooldownHours * HOUR;
-    const last = openNudges(state, key).filter((request) => request.authorId === userId).map((request) => Date.parse(request.createdAt)).sort((a, b) => b - a)[0];
-    return last !== undefined && now - last < gap ? last + gap : null;
+    let next = now;
+    for (const item of state.requests) {
+        if (item.deadlineKey === key && item.authorId === userId) next = Math.max(next, Date.parse(item.createdAt) + gap);
+    }
+    for (const item of state.deadline?.cancelledNudges ?? []) {
+        if (item.key === key && item.userId === userId) next = Math.max(next, Date.parse(item.until));
+    }
+    return next > now ? next : null;
 }
 
 /** 인도자 알림 제목: '윤사랑님이 …' · '서하늘님 외 2명이 …' · 이름을 숨긴 요청만 있으면 '팀원 2명이 …' (최근 요청한 사람이 앞) */
@@ -246,6 +264,7 @@ export function nudgeTitle(nudges: readonly SetlistRequest[], members: readonly 
 export type DeadlineNoticeKind = ReminderKey | 'overdue' | 'overdueTeam' | 'escalate';
 export interface DueDeadlineNotice {
     logId: string;
+    serviceAt: string;
     title: string;
     body: string;
     urgent: boolean;
@@ -274,7 +293,8 @@ function reminderWindow(kind: DeadlineNoticeKind, target: DeadlineTarget, settin
  */
 export function dueDeadlineNotices(input: DeadlineSources & { state: Pick<PlanningState, 'deadline' | 'requests'>; now: number; managerIds: readonly string[]; leaderIds: readonly string[] }): DueDeadlineNotice[] {
     const settings = deadlineSettingsOf(input.state);
-    if (!settings.enabled) return [];
+    // 예약 시각이 낮이어도 서버가 밤에 재시작하면 다음 아침까지 기다립니다.
+    if (!settings.enabled || (settings.quietHours && inQuietHours(input.now))) return [];
     const sent = new Set((input.state.deadline?.log ?? []).map((item) => item.id));
     const result: DueDeadlineNotice[] = [];
     for (const target of deadlineTargets(input)) {
@@ -285,16 +305,16 @@ export function dueDeadlineNotices(input: DeadlineSources & { state: Pick<Planni
         const deadlineText = planningDate(target.deadlineAt);
         const waiting = openNudges(input.state, target.key).length;
         const draft = target.status === 'draft' ? ' 초안은 올라와 있어요.' : '';
-        const kinds: DeadlineNoticeKind[] = [...settings.reminders, 'overdue', ...(settings.notifyTeam ? ['overdueTeam' as const] : []), ...(settings.escalateHours ? ['escalate' as const] : [])];
+        const kinds: DeadlineNoticeKind[] = [...new Set(settings.reminders), 'overdue', ...(settings.notifyTeam ? ['overdueTeam' as const] : []), ...(settings.escalateHours ? ['escalate' as const] : [])];
         for (const kind of kinds) {
-            const logId = `${target.key}|${kind}|${target.deadlineAt}`;
+            const logId = `${target.key}|${kind}|${new Date(target.deadlineAt).toISOString()}`;
             if (sent.has(logId)) continue;
             const window = reminderWindow(kind, target, settings);
             if (input.now < window.at || input.now >= window.until) continue;
             const entity = { target: 'deadline' as const, entityId: target.key };
             const push = (title: string, body: string, recipientIds: readonly string[], urgent = false) => {
                 const recipients = [...new Set(recipientIds)].filter((id) => !isPlaceholderMember(id) && input.members.some((member) => member.userId === id));
-                if (recipients.length) result.push({ logId, title, body, urgent, recipientIds: recipients, ...entity });
+                if (recipients.length) result.push({ logId, serviceAt: target.serviceAt, title, body, urgent, recipientIds: recipients, ...entity });
             };
             const head = `${target.title} · ${when}`;
             if (kind === 'dayBefore') push('콘티 마감 하루 전이에요', `${head} 콘티를 ${deadlineText}까지 확정해 주세요.${draft}`, leaders);

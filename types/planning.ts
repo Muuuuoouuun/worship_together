@@ -13,6 +13,8 @@ export type SetlistRequest = {
     deadlineKey?: string;
     /** 이름을 숨긴 요청 — 다른 사람 화면에는 작성자가 보이지 않습니다. */
     anonymous?: boolean;
+    /** 담당 미정으로 당시 인도자·관리자 전체에 보낸 경우, 첫 수신자 이외의 인도자들 */
+    additionalLeaderIds?: string[];
 };
 export type ScheduleSlot = {
     id: string; role: WorshipRole; memberId: string | null;
@@ -49,7 +51,9 @@ export type DeadlineState = {
     settings?: DeadlineSettings;
     overrides?: { key: string; at: string }[];
     etas?: { key: string; until: string; label: string; by: string; at: string }[];
-    log?: { id: string; at: string }[];
+    log?: { id: string; at: string; serviceAt?: string }[];
+    /** 취소 뒤에도 재요청 간격을 지키는 데 필요한 최소 정보 */
+    cancelledNudges?: { key: string; userId: string; until: string }[];
 };
 /** 알림을 누르면 열리는 곳: 일정 · 요청 화면의 탭, 콘티(entityId 가 콘티 id), 콘티 마감(entityId 가 마감 대상 키 → 콘티·악보 '이번 주') */
 export type PlanningTarget = 'requests' | 'schedule' | 'rotation' | 'announcements' | 'conti' | 'deadline';
@@ -115,7 +119,7 @@ export type PlanningCommand =
     | { type: 'event.delete'; eventId: string }
     | { type: 'event.createRecurring'; input: ScheduleInput; weeksCount: number }
     | { type: 'event.createWithTemplate'; input: ScheduleInput; templateKey: ScheduleTemplateKey; weeksCount?: number }
-    | { type: 'event.updateSetlist'; eventId: string; setlistTitle: string; setlistSongs?: string[]; setlistId?: string; notifyDuty?: boolean }
+    | { type: 'event.updateSetlist'; eventId: string; setlistTitle: string; setlistSongs?: string[]; setlistId?: string; notifyDuty?: boolean; linkSnapshot?: { startsAt: string; worshipDate: string } }
     | { type: 'slot.save'; eventId: string; slotId?: string; role: WorshipRole; memberId: string | null }
     | { type: 'slot.remove'; eventId: string; slotId: string }
     | { type: 'slots.applyTemplate'; eventId: string; templateKey: ScheduleTemplateKey }

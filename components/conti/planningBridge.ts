@@ -7,10 +7,10 @@ import { planningDate, requestKinds, requestStatuses, type PlanningCommand, type
 import { worshipRoles, type TeamMember, type WorshipRole } from '@/types/team';
 import { canHandleSlot, canManagePlanning, leadParts, type LeadPart } from '@/types/planning';
 import { leaderIds, slotKeepers, substituteOptions, type SlotKeeper, type SubstituteOption } from '@/lib/planning';
-import { ANONYMOUS_AUTHOR, DEFAULT_DEADLINE_SETTINGS, activeEta, deadlineSettingsOf, deadlineStage, deadlineTargets, nudgeAvailableAt, openNudges, spanText, type DeadlineSettings, type DeadlineStage, type DeadlineStatus } from '@/lib/contiDeadline';
+import { ANONYMOUS_AUTHOR, DEFAULT_DEADLINE_SETTINGS, activeEta, deadlineSettingsOf, deadlineStage, deadlineTargets, nudgeAvailableAt, openNudges, spanText, type DeadlineSettings, type DeadlineSources, type DeadlineStage, type DeadlineStatus } from '@/lib/contiDeadline';
 import { DEFAULT_POLICY, type TeamPolicy } from '@/lib/permissions';
 import { linkedSetlistId } from '@/lib/serviceLink';
-import { diffDays, relativeTime, seoulDateTime, type ContiSetlist } from './model';
+import { addDays, diffDays, relativeTime, seoulDateTime, type ContiSetlist } from './model';
 
 export const ROLE_ORDER: WorshipRole[] = ['leader', 'vocal', 'keyboard', 'guitar', 'bass', 'drums', 'sound', 'media', 'member'];
 
@@ -180,6 +180,10 @@ export interface DeadlineCardView {
     leaderName: string | null;
     /** 보는 사람이 이 콘티를 올릴 사람 (콘티 담당 · 예배 인도, 없으면 인도자 · 관리자) */
     isLeader: boolean;
+    /** 콘티 담당과 별개인 인도자 · 일정 관리 권한 */
+    canOverride: boolean;
+    /** 예배 시작 전 마지막 분 (서울, datetime-local) */
+    overrideMax: string;
     /** 보는 사람이 이 예배(연습 포함)에 배치됨 */
     assigned: boolean;
     /** 기다리는 사람: 이름이 보이는 사람과 이름을 숨긴 사람 수 */
@@ -189,7 +193,10 @@ export interface DeadlineCardView {
     /** 내가 다시 요청할 수 있는 시각 (지금 가능하면 null) */
     nextNudgeAt: string | null;
     nextNudgeText: string | null;
+    nudgeBlocked: string | null;
     eta: { label: string; until: string; untilText: string; byName: string | null } | null;
+    /** 답변 권한이 있고 예배 시작 전인 선택지만 표시합니다. */
+    etaOptions: { label: string; until: string }[];
     /** 이 예배만 마감을 따로 정함 */
     overridden: boolean;
 }
@@ -315,6 +322,20 @@ const ALERT_KIND_LABEL: Record<UrgentAlert['kind'], string> = { absence: '불참
 
 /** 저장값은 UTC('Z')와 '+09:00' 형식이 섞여 있어 문자열이 아니라 시각으로 정렬합니다. */
 const byStart = (a: TeamSchedule, b: TeamSchedule) => Date.parse(a.startsAt) - Date.parse(b.startsAt);
+
+/** 화면과 시안용 저장소가 같은 예배·담당을 기준으로 요청을 처리합니다. */
+export function deadlineDocuments(setlists: ContiSetlist[]): Pick<DeadlineSources, 'setlists' | 'detailsOf'> {
+    const byId = new Map(setlists.map((setlist) => [setlist.id, setlist]));
+    return {
+        setlists: setlists.map((setlist) => ({
+            id: setlist.id,
+            title: setlist.service,
+            worship_date: `${setlist.date}T${setlist.time || '00:00'}:00+09:00`,
+            song_order: setlist.items.filter((item) => item.kind === 'song').map((item) => item.id),
+        })),
+        detailsOf: (id) => byId.get(id) ?? null,
+    };
+}
 
 export function buildPlanningView(input: BuildInput): BuiltPlanning {
     const { state, members, userId, today, now, policy = DEFAULT_POLICY } = input;
@@ -549,19 +570,21 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
 
     // 콘티 마감: 서버 예약 알림과 같은 규칙(lib/contiDeadline)으로 다가오는 예배마다 계산합니다.
     const at = now.getTime();
-    const setlistById = new Map((input.setlists ?? []).map((setlist) => [setlist.id, setlist]));
-    const songIds = (setlist: ContiSetlist) => setlist.items.filter((item) => item.kind === 'song').map((item) => item.id);
     const targets = deadlineTargets({
         events: state.events,
-        setlists: (input.setlists ?? []).map((setlist) => ({ id: setlist.id, title: setlist.service, worship_date: `${setlist.date}T${setlist.time || '00:00'}:00+09:00`, song_order: songIds(setlist) })),
-        detailsOf: (id) => {
-            const setlist = setlistById.get(id);
-            return setlist ? { status: setlist.status === 'confirmed' || setlist.status === 'draft' ? setlist.status : 'writing', owner: setlist.owner } : null;
-        },
+        ...deadlineDocuments(input.setlists ?? []),
         members,
         state,
     }).filter((target) => Date.parse(target.serviceAt) > at && Date.parse(target.serviceAt) - at < 21 * 86_400_000);
     const leaders = leaderIds(members);
+    const canOverride = canManage || leaders.includes(userId);
+    const settings = deadlineSettingsOf(state);
+    const seoulToday = seoulDateTime(now).date;
+    const etaOptions = [
+        { label: '오늘 밤 안에 올릴게요', until: `${seoulToday}T23:59:00+09:00` },
+        { label: '내일 오전까지 올릴게요', until: `${addDays(seoulToday, 1)}T12:00:00+09:00` },
+        { label: '곡 제목부터 먼저 공유할게요 (3시간 뒤)', until: new Date(at + 3 * 3600_000).toISOString() },
+    ].filter((option) => Date.parse(option.until) > at);
     const nudgeOf = (request: SetlistRequest): DeadlineNudge => ({
         id: request.id,
         author: request.anonymous ? (request.authorId === userId ? `${me?.name ?? '나'} (이름 숨김)` : '팀원 1명') : nameOf(request.authorId) ?? '이전 팀원',
@@ -578,6 +601,21 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
         const mine = open.find((request) => request.authorId === userId);
         const eta = activeEta(state, target.key, at);
         const next = nudgeAvailableAt(state, target.key, userId, at);
+        const serviceAt = Date.parse(target.serviceAt);
+        const lastMinute = seoulDateTime(new Date(serviceAt - 1));
+        const isLeader = target.leaderId ? target.leaderId === userId : leaders.includes(userId);
+        const canReply = isLeader || canOverride || open.some((request) => request.leaderId === userId);
+        const due = Date.parse(target.deadlineAt);
+        const resume = Math.max(next ?? 0, eta ? Date.parse(eta.until) : 0, settings.nudgeBeforeDeadline ? 0 : due);
+        const blockedReason = () => {
+            if (!target.leaderId && !leaders.length) return '요청을 받을 인도자가 없어요.';
+            if (resume >= serviceAt) return '예배 시작 전까지 다시 요청할 수 없어요.';
+            if (resume <= at) return null;
+            const when = planningDate(new Date(resume).toISOString());
+            if (eta && resume === Date.parse(eta.until)) return `예정 시간(${when})까지는 요청할 수 없어요.`;
+            if (!settings.nudgeBeforeDeadline && resume === due) return `콘티 마감(${when}) 후에 요청할 수 있어요.`;
+            return `${when}부터 다시 요청할 수 있어요.`;
+        };
         return {
             key: target.key,
             title: target.title,
@@ -594,14 +632,18 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
             songCount: target.songCount,
             leaderId: target.leaderId,
             leaderName: nameOf(target.leaderId),
-            isLeader: target.leaderId ? target.leaderId === userId : leaders.includes(userId),
+            isLeader,
+            canOverride,
+            overrideMax: `${lastMinute.date}T${lastMinute.time}`,
             assigned: target.assignedIds.includes(userId),
             waiting: { count: named.length + hidden, names: named.map((id) => nameOf(id) ?? '팀원'), hidden },
             nudges: open.filter((request) => request.body).map(nudgeOf),
             myNudge: mine ? nudgeOf(mine) : null,
             nextNudgeAt: next === null ? null : new Date(next).toISOString(),
             nextNudgeText: next === null ? null : planningDate(new Date(next).toISOString()),
+            nudgeBlocked: blockedReason(),
             eta: eta ? { label: eta.label, until: eta.until, untilText: planningDate(eta.until), byName: nameOf(eta.by) } : null,
+            etaOptions: canReply && settings.enabled && target.status !== 'confirmed' ? etaOptions.filter((option) => Date.parse(option.until) < serviceAt) : [],
             overridden: (state.deadline?.overrides ?? []).some((item) => item.key === target.key),
         };
     });
@@ -644,7 +686,7 @@ export function buildPlanningView(input: BuildInput): BuiltPlanning {
             })
             .sort((a, b) => Number(b.needsMyAck) - Number(a.needsMyAck) || b.createdAt.localeCompare(a.createdAt)),
         deadlines,
-        deadlineSettings: deadlineSettingsOf(state),
+        deadlineSettings: settings,
         canEditDeadline: owner,
     };
 }

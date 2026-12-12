@@ -3,6 +3,7 @@ import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { getCurrentUser, type CurrentUser } from '@/lib/auth';
 import { DEFAULT_POLICY, type TeamPolicy } from '@/lib/permissions';
+import { selectedTeam } from '@/lib/teamSelection';
 import type { OnlineTeam, TeamMember, UserProfile } from '@/types/team';
 import { getTeamRepository } from './teams';
 
@@ -30,7 +31,7 @@ export const getViewer = cache(async (requestedTeamId?: string | null): Promise<
     const profile = repository.ensureUser(user);
     const teams = repository.list(user.id);
     const cookieTeam = (await cookies()).get(TEAM_COOKIE)?.value;
-    const team = teams.find((item) => item.id === requestedTeamId) ?? teams.find((item) => item.id === cookieTeam) ?? teams[0] ?? null;
+    const team = selectedTeam(teams, requestedTeamId, cookieTeam);
     const member = team?.members.find((item) => item.userId === user.id) ?? null;
     return { user: { ...user, name: profile.name }, profile, teams, team, member, policy: team ? repository.policy(team.id) : DEFAULT_POLICY };
 });

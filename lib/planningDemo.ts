@@ -13,6 +13,16 @@ export const PLANNING_CHANGED_EVENT = 'worship-planning-changed';
 
 /** 로그인 없이 볼 때 '어느 팀원으로' 보는지. 콘티·악보 화면과 일정·요청 화면이 같이 씁니다. */
 export const localActorStorageKey = (teamId: string) => `worship:conti-viewer:v1:${encodeURIComponent(teamId)}`;
+const ACTOR_CHANGED = 'worship:conti-viewer-changed';
+
+export function subscribeLocalActor(listener: () => void) {
+    window.addEventListener('storage', listener);
+    window.addEventListener(ACTOR_CHANGED, listener);
+    return () => {
+        window.removeEventListener('storage', listener);
+        window.removeEventListener(ACTOR_CHANGED, listener);
+    };
+}
 
 export function readLocalActor(teamId: string): string {
     try {
@@ -22,10 +32,12 @@ export function readLocalActor(teamId: string): string {
     }
 }
 
-export function writeLocalActor(teamId: string, userId: string): void {
+export function writeLocalActor(teamId: string, userId: string): boolean {
     try {
         localStorage.setItem(localActorStorageKey(teamId), userId);
     } catch {
-        // 저장 공간 문제는 화면을 막지 않습니다.
+        return false;
     }
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(ACTOR_CHANGED));
+    return true;
 }

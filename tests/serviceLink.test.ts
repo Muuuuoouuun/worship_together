@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { linkedSetlistId, linkableFromLibrary, withLinkedSetlists, eventsForSetlist, summarizeLibrary } from '../lib/serviceLink';
+import { linkedSetlistId, linkableFromLibrary, withLinkedSetlists, eventsForSetlist, setlistLinkChoices, summarizeLibrary } from '../lib/serviceLink';
 
 type TestEvent = { id: string; kind: 'worship' | 'rehearsal'; startsAt: string; endsAt: string; cancelled: boolean; setlistId?: string | null; setlistTitle?: string | null; setlistSongs?: string[] | null };
 const event = (kind: 'worship' | 'rehearsal', startsAt: string, extra: Partial<TestEvent> = {}): TestEvent => ({ id: `${kind}-${startsAt}`, kind, startsAt, endsAt: startsAt, cancelled: false, ...extra });
@@ -11,6 +11,36 @@ const library = [
     { id: 'next', title: '다음 주일', worship_date: '2026-11-01T02:00:00Z', songs: [] },
 ];
 const linkable = library.map(linkableFromLibrary);
+
+test('보관함 연결은 저장 순서 대신 같은 한국 날짜에 시작하는 가장 가까운 예배를 추천', () => {
+    const list = { id: 'sunday', worship_date: '2026-12-12T15:05:00Z' }; // 서울 12월 13일 00:05
+    const before = Date.parse('2026-12-12T23:27:00+09:00');
+    const saturday = event('worship', '2026-12-12T23:58:00+09:00');
+    const early = event('worship', '2026-12-12T15:15:00Z');
+    const later = event('worship', '2026-12-13T11:00:00+09:00');
+    const events = [
+        event('rehearsal', '2026-12-13T00:05:00+09:00'),
+        event('worship', '2026-12-13T00:05:00+09:00', { cancelled: true }),
+        event('worship', '2026-12-12T22:30:00+09:00'),
+        event('worship', '2026-12-20T00:05:00+09:00'),
+        later, saturday, early,
+    ];
+    const result = setlistLinkChoices(events, list, before);
+    assert.equal(result.suggested, early.id);
+    assert.deepEqual(result.choices, [saturday, early, later, events[3]]);
+    assert.equal(setlistLinkChoices(events, list, Date.parse(early.startsAt)).suggested, later.id);
+    assert.equal(setlistLinkChoices(events, list, Date.parse(later.startsAt)).suggested, '');
+});
+
+test('같은 날 예배가 없거나 거리가 같거나 다른 콘티가 있으면 직접 골라야 연결', () => {
+    const before = Date.parse('2026-10-24T23:59:00+09:00');
+    const left = event('worship', '2026-10-25T08:55:00+09:00');
+    const right = event('worship', '2026-10-25T09:05:00+09:00');
+    assert.equal(setlistLinkChoices([left, right], library[0], before).suggested, '');
+    assert.equal(setlistLinkChoices([left, right], library[2], before).suggested, '');
+    assert.equal(setlistLinkChoices([{ ...left, setlistId: 'second' }], library[0], before).suggested, '');
+    assert.equal(setlistLinkChoices([{ ...left, setlistId: 'first' }], library[0], before).suggested, left.id);
+});
 
 test('a worship schedule links to the same-day conti closest in time; an explicit choice wins', () => {
     assert.equal(linkedSetlistId(event('worship', '2026-10-25T01:50:00Z'), linkable), 'second', '10:50 예배 → 11시 콘티');

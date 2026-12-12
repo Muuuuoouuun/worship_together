@@ -10,6 +10,7 @@ import { Bell, CalendarDays, CalendarPlus, CalendarX2, Check, ChevronDown, Clipb
 import { downloadIcsFile, getMyGoogleCalendarUrl, generateMyScheduleShareText } from '@/lib/calendarExport';
 import { cn } from '@/lib/utils';
 import { DUTY_STATE_LABEL, pickNextDuty, summarizeMyDuties } from '@/lib/planningView';
+import { linkSetlistCommand, setlistDutyIds, setlistLinkChoices, type LibrarySetlistSummary } from '@/lib/serviceLink';
 import { useTeamPolicy } from '@/components/app/TeamConnection';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { STATUS, type StatusTone } from '@/components/ui/status';
@@ -58,7 +59,7 @@ function getRelativeDateLabel(iso: string, nowMs: number) {
 }
 
 function shortDateTime(iso: string) {
-    return new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    return new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 function slotTone(slot: ScheduleSlot): StatusTone {
@@ -1341,7 +1342,61 @@ const TEMPLATE_PRESETS = [
     }) },
 ];
 
-export default function SchedulePanel({ state, members, userId, busy, onCommand }: PlanningPanelProps) {
+function LibrarySetlistLink({ setlist, events, now, userId, send, disabled }: Actions & {
+    setlist: LibrarySetlistSummary; events: TeamSchedule[]; now: number; userId: string;
+}) {
+    const { choices, suggested } = setlistLinkChoices(events, setlist, now);
+    const [picked, setPicked] = useState<string | null>(null);
+    const [saved, setSaved] = useState<string | null>(null);
+    const target = choices.find(event => event.id === (picked ?? suggested));
+    const count = target ? setlistDutyIds(target, userId).length : 0;
+
+    return (
+        <section aria-label="보관함 콘티 연결" className={cn('min-w-0 space-y-3 rounded-3xl p-5 [overflow-wrap:anywhere]', TONE_BLOCK.mint)}>
+            <div className="flex items-start gap-3">
+                <Music size={18} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0">
+                    <h3 className="text-[15px] font-semibold text-foreground">{setlist.title}</h3>
+                    <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{planningDate(setlist.worship_date)} · {setlist.songs.length}곡</p>
+                </div>
+            </div>
+            {choices.length ? (
+                <>
+                    <label className="block min-w-0">
+                        <span className={subTitle}>연결할 예배 (한국 시간)</span>
+                        <select className={cn(control, 'mt-1.5 max-w-full max-lg:text-base')} value={target?.id ?? ''} disabled={disabled}
+                            onChange={event => setPicked(event.target.value)}>
+                            <option value="">예배를 직접 선택하세요</option>
+                            {choices.map(event => <option key={event.id} value={event.id}>{planningDate(event.startsAt)} · {event.title}</option>)}
+                        </select>
+                    </label>
+                    {target && target.id !== saved && (
+                        <p className="text-xs leading-5 text-foreground/80">
+                            {target.setlistId && target.setlistId !== setlist.id && '기존 콘티 연결이 바뀝니다. '}
+                            {count ? `배정된 팀원 ${count}명에게 알림을 보냅니다.` : '알림을 받을 당번이 없어 콘티만 연결합니다.'}
+                        </p>
+                    )}
+                    {target && target.id === saved ? (
+                        <p role="status" className={subTitle}>{target.title}에 콘티를 연결했어요.</p>
+                    ) : (
+                        <Button type="button" className="h-auto min-h-11 w-full whitespace-normal sm:w-auto" disabled={disabled || !target}
+                            onClick={async () => {
+                                if (target && await send(linkSetlistCommand(target, setlist))) setSaved(target.id);
+                            }}>
+                            {count ? '일정 연결 & 당번 알림' : '일정에 콘티 연결'}
+                        </Button>
+                    )}
+                </>
+            ) : (
+                <p className="text-sm text-foreground/80">다가오는 예배 일정을 먼저 만들어 주세요.</p>
+            )}
+        </section>
+    );
+}
+
+export default function SchedulePanel({ state, members, userId, busy, onCommand, teamId, library }: PlanningPanelProps & {
+    teamId: string; library: LibrarySetlistSummary[];
+}) {
     const headingId = useId();
     const createFormId = useId();
     const [filter, setFilter] = useState<'upcoming' | 'my' | 'vacant' | 'past' | 'all'>('upcoming');
@@ -1591,13 +1646,10 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
     const actions = useMemo(() => ({ send, disabled: busy || pending }), [send, busy, pending]);
 
     const searchParams = useSearchParams();
-    const linkSetlistTitle = searchParams.get('linkSetlistTitle');
-    const linkSetlistSongs = searchParams.get('linkSetlistSongs');
-    const linkSetlistId = searchParams.get('linkSetlistId');
-    const linkTarget = state.events.find(e => !e.cancelled);
+    const linkSetlistId = manager && searchParams.get('team') === teamId ? searchParams.get('linkSetlistId') : null;
+    const linkSetlist = linkSetlistId ? library.find(item => item.id === linkSetlistId) : null;
 
     const panelProps = (event: TeamSchedule) => ({
-        ...actions,
         event,
         manager,
         members,
@@ -1623,41 +1675,11 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
         </header>
 
         {/* 라이브러리에서 전달된 콘티 빠른 연결 */}
-        {linkSetlistTitle && (
-            <div className={cn('flex flex-wrap items-center justify-between gap-4 rounded-3xl p-5', TONE_BLOCK.mint)}>
-                <div className="flex min-w-0 items-start gap-3">
-                    <Music size={18} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <div className="min-w-0">
-                        <p className="text-[15px] font-semibold text-foreground">라이브러리에서 전달된 콘티: {linkSetlistTitle}</p>
-                        <p className="mt-0.5 text-xs leading-5 text-muted-foreground">가장 가까운 주일 일정에 연결하고 배정된 섬김이(당번)들에게 알림을 보낼 수 있습니다.</p>
-                    </div>
-                </div>
-                {linkTarget ? (
-                    <Button
-                        type="button"
-                        size="sm"
-                        className="h-auto min-h-9 whitespace-normal py-2 text-left"
-                        disabled={actions.disabled}
-                        onClick={() => {
-                            const target = state.events.find(e => !e.cancelled);
-                            if (target) {
-                                const songs = linkSetlistSongs ? linkSetlistSongs.split('||').map(s => s.trim()).filter(Boolean) : undefined;
-                                void actions.send({
-                                    type: 'event.updateSetlist',
-                                    eventId: target.id,
-                                    setlistTitle: linkSetlistTitle,
-                                    setlistSongs: songs,
-                                    setlistId: linkSetlistId ?? undefined,
-                                    notifyDuty: true,
-                                });
-                            }
-                        }}
-                    >
-                        다가오는 {linkTarget.title}에 연결 & 당번 알림 발송
-                    </Button>
-                ) : null}
-            </div>
-        )}
+        {linkSetlist ? (
+            <LibrarySetlistLink key={`${linkSetlist.id}:${linkSetlist.worship_date}:${userId}`} {...actions} setlist={linkSetlist} events={state.events} now={now} userId={userId} />
+        ) : linkSetlistId && !busy ? (
+            <p role="status" className="text-sm text-muted-foreground">이 팀의 보관함에서 콘티를 찾지 못했어요. 동기화 후 다시 연결해 주세요.</p>
+        ) : null}
 
         {/* 나의 다가오는 섬김 & 1초 빠른 응답 */}
         <section aria-label="나의 다가오는 섬김과 참석 응답" className={cn('space-y-4 rounded-3xl p-5 sm:p-6', TONE_BLOCK.mint)}>
@@ -1829,7 +1851,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                                 </ol>
                                 {nextDuty.event.setlistId && (
                                     <a
-                                        href={`/dashboard/songs/library?team=${nextDuty.event.setlistId}`}
+                                        href={`/dashboard/songs?${new URLSearchParams({ team: teamId, tab: 'order', setlist: nextDuty.event.setlistId })}`}
                                         className="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-brand underline-offset-4 hover:underline"
                                     >
                                         <span>악보 보관함에서 열기</span>
@@ -2115,7 +2137,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 )}
 
                 {selectedCalendarEvent && (
-                    <SelectedEventPanel {...panelProps(selectedCalendarEvent)} variant="calendar" onClose={() => setSelectedCalendarEventId(null)} />
+                    <SelectedEventPanel {...actions} {...panelProps(selectedCalendarEvent)} variant="calendar" onClose={() => setSelectedCalendarEventId(null)} />
                 )}
             </div>
         ) : viewMode === 'matrix' ? (
@@ -2133,7 +2155,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                 />
 
                 {selectedCalendarEvent && (
-                    <SelectedEventPanel {...panelProps(selectedCalendarEvent)} variant="matrix" onClose={() => setSelectedCalendarEventId(null)} />
+                    <SelectedEventPanel {...actions} {...panelProps(selectedCalendarEvent)} variant="matrix" onClose={() => setSelectedCalendarEventId(null)} />
                 )}
             </div>
         ) : (
@@ -2168,7 +2190,7 @@ export default function SchedulePanel({ state, members, userId, busy, onCommand 
                     <ul>
                         {events.map((event, idx) => (
                             <li key={event.id} className="border-b border-border/70 py-6 first:pt-5 last:border-b-0">
-                                <EventItem {...panelProps(event)} defaultOpen={idx === 0 && (filter === 'upcoming' || filter === 'my')} now={now} />
+                                <EventItem {...actions} {...panelProps(event)} defaultOpen={idx === 0 && (filter === 'upcoming' || filter === 'my')} now={now} />
                             </li>
                         ))}
                     </ul>

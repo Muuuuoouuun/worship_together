@@ -3,7 +3,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { reconnectTeamStreams, subscribeTeamStream, type StreamStatus, type TeamStreamEvent } from '@/lib/teamStream';
-import { registerOnlineTeams, syncTeam, SYNC_NOTICE_EVENT, type SyncNotice } from '@/lib/teamDocSync';
+import { getSyncStatus, syncTeam, SYNC_NOTICE_EVENT, type SyncNotice } from '@/lib/teamDocSync';
+import { useTeamDocAccount } from '@/hooks/useTeamDocAccount';
 import { PLANNING_CHANGED_EVENT } from '@/lib/planningDemo';
 import { showAppToast } from '@/lib/appToast';
 import { notifyDevice } from '@/lib/deviceNotify';
@@ -71,6 +72,7 @@ export default function TeamConnection({ value, children }: { value: TeamConnect
     const teamId = value?.teamId ?? null;
     const userId = value?.userId ?? null;
     const teamKey = value?.teams.map((team) => team.id).join(',') ?? '';
+    useTeamDocAccount(userId, value?.teams.map(team => team.id) ?? []);
     const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -78,24 +80,33 @@ export default function TeamConnection({ value, children }: { value: TeamConnect
     useEffect(() => {
         if (!teamId) return;
         const ids = teamKey.split(',').filter(Boolean);
-        registerOnlineTeams(ids);
-        void syncTeam(teamId).then(() => Promise.all(ids.filter((id) => id !== teamId).map((id) => syncTeam(id))));
+        let active = true;
+        const sync = async (initial = false) => {
+            await syncTeam(teamId);
+            if (!active) return;
+            // 연결이 끊긴 사이 팀을 옮겼다면 이전 팀의 미전송 자료도 복구합니다.
+            for (const id of ids) {
+                if (id !== teamId && (initial || getSyncStatus(id).pending)) void syncTeam(id);
+            }
+        };
+        void sync(true);
         const again = () => {
             if (document.visibilityState !== 'visible') return;
             reconnectTeamStreams();
-            void syncTeam(teamId);
+            void sync();
         };
         const timer = setInterval(again, 120_000);
         window.addEventListener('focus', again);
         window.addEventListener('online', again);
         document.addEventListener('visibilitychange', again);
         return () => {
+            active = false;
             clearInterval(timer);
             window.removeEventListener('focus', again);
             window.removeEventListener('online', again);
             document.removeEventListener('visibilitychange', again);
         };
-    }, [teamId, teamKey]);
+    }, [teamId, teamKey, userId]);
 
     // 알림을 허락한 기기는 앱을 닫아도 알림이 오도록 이 사람으로 푸시를 구독해 둡니다 (같은 기기에서 다른 사람이 로그인해도 맞춰짐).
     useEffect(() => {
@@ -224,7 +235,7 @@ export default function TeamConnection({ value, children }: { value: TeamConnect
         });
     }, [teamId, teamKey]);
 
-    // 다른 팀원이 바꾼 콘티 · 권한 때문에 되돌린 저장을 알립니다.
+    // 다른 팀원이 바꾼 콘티 · 권한 때문에 보내지 못한 저장을 알립니다.
     useEffect(() => {
         const onNotice = (event: Event) => {
             const notice = (event as CustomEvent<SyncNotice>).detail;
