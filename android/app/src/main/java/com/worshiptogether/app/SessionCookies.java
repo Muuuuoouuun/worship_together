@@ -9,8 +9,8 @@ final class SessionCookies {
     }
 
     void onPageFinished(String server, String url) {
-        // SignOutButton redirects here after the server expires the session cookie.
-        if (server != null && (server + "/login?signedOut=1").equals(url)) flush.run();
+        // Sign-in, registration and sign-out can each redirect to a different app document.
+        if (WebViewOrigin.matches(server, url)) flush.run();
     }
 
     void onStop() {
