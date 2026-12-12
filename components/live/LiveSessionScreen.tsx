@@ -1,14 +1,22 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect } from 'react';
+import { useTeamDocAccount } from '@/hooks/useTeamDocAccount';
+import { syncTeam } from '@/lib/teamDocSync';
 import { Radio } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import LiveScreen from './LiveScreen';
 import { useLiveSession } from './useLiveSession';
 
 /** 서버 예배 세션 화면: 세션을 불러와 예배 중 화면(LiveScreen)에 넘깁니다. */
-export default function LiveSessionScreen({ sessionId }: { sessionId: string }) {
-    const { model, handlers, error } = useLiveSession(sessionId);
+export default function LiveSessionScreen({ sessionId, userId, teamIds }: { sessionId: string; userId: string; teamIds: string[] }) {
+    useTeamDocAccount(userId, teamIds);
+    const { model, handlers, error } = useLiveSession(sessionId, { userId, teamIds });
+    const teamId = model?.teamId;
+    useEffect(() => {
+        if (teamId) void syncTeam(teamId);
+    }, [teamId, userId]);
 
     if (error) {
         return (

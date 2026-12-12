@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { can } from '@/lib/permissions';
+import { matchesLiveViewer } from '@/lib/teamDocProtocol';
 import { subscribeTeamStream, type StreamStatus } from '@/lib/teamStream';
 import { notifyDevice } from '@/lib/deviceNotify';
 import type { LiveCueRecord, LiveMovePatch, LivePresence, LiveSessionDetail, LiveState } from '@/lib/server/liveRepository';
@@ -15,6 +16,7 @@ import {
     cueById,
     cueGroupOf,
     mergeLiveDetail,
+    withCueAck,
     type CueDefinition,
     type LiveCueEntry,
     type LiveMember,
@@ -55,6 +57,7 @@ async function post(sessionId: string, body: Record<string, unknown>): Promise<R
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         keepalive: body.op === 'leave',
+        signal: body.op === 'ack' ? AbortSignal.timeout(10_000) : undefined,
     });
     const data = await response.json().catch(() => ({})) as Record<string, unknown>;
     if (!response.ok) throw Object.assign(new Error(typeof data.error === 'string' ? data.error : '처리하지 못했어요.'), { status: response.status });
@@ -135,7 +138,7 @@ export interface LiveSessionResult {
     error: { message: string; code: number } | null;
 }
 
-export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: { exitHref?: string } = {}): LiveSessionResult {
+export function useLiveSession(sessionId: string, { userId, teamIds, exitHref = '/dashboard' }: { userId: string; teamIds: string[]; exitHref?: string }): LiveSessionResult {
     const router = useRouter();
     const [load, setLoad] = useState<LoadState>({ status: 'loading' });
     const [toasts, setToasts] = useState<LiveToast[]>([]);
@@ -143,6 +146,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
     const deviceId = useRef<string>('');
     const left = useRef(false);
     const retries = useRef(new Map<string, () => void>());
+    const pendingAcks = useRef(new Set<string>());
     const detailRef = useRef<LiveSessionDetail | null>(null);
     // 소식 · 버튼 처리에서 최신 세션을 읽도록 그린 뒤에 맞춰 둡니다.
     useEffect(() => {
@@ -169,12 +173,24 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             router.replace(`/login?callbackUrl=${encodeURIComponent(`/live/${sessionId}`)}`);
             return;
         }
+        if (result.kind === 'ok' && !matchesLiveViewer(result.detail, sessionId, userId, teamIds)) {
+            setLoad({ status: 'error', message: '계정이나 팀이 바뀌었어요. 홈에서 다시 입장해 주세요.', code: 409 });
+            return;
+        }
         if (result.kind === 'ok') setLoad((current) => ({ status: 'ready', detail: current.status === 'ready' ? mergeLiveDetail(current.detail, result.detail) : result.detail }));
         // 이미 보고 있던 세션은 잠깐의 연결 문제로 지우지 않습니다.
         else setLoad((current) => (current.status === 'ready' && result.code === 0 ? current : { status: 'error', message: result.message, code: result.code }));
-    }, [router, sessionId]);
+    }, [router, sessionId, userId, teamIds]);
 
     const refetch = useCallback(() => fetchDetail(sessionId).then(apply), [sessionId, apply]);
+
+    const confirmAck = useCallback((cueId: string, ack: LiveCueRecord['acks'][number]) => {
+        update(detail => withCueAck(detail, cueId, ack));
+        if (ack.userId !== detailRef.current?.me.userId) return;
+        const createdAt = Date.now();
+        setToasts(current => current.map(toast => toast.cueEntryId === cueId && !toast.acked
+            ? { ...toast, acked: true, ttl: 1200, createdAt } : toast));
+    }, [update]);
 
     useEffect(() => {
         deviceId.current = deviceIdFor(sessionId);
@@ -268,10 +284,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
                     const { cueId, userId, name, at } = payload as { cueId: string; userId: string; name: string; at: string };
                     const known = detailRef.current?.cues.find((cue) => cue.id === cueId);
                     const fresh = known && !known.acks.some((ack) => ack.userId === userId);
-                    update((detail) => ({
-                        ...detail,
-                        cues: detail.cues.map((cue) => (cue.id !== cueId || cue.acks.some((ack) => ack.userId === userId) ? cue : { ...cue, acks: [...cue.acks, { userId, name, at }] })),
-                    }));
+                    confirmAck(cueId, { userId, name, at });
                     if (known && fresh && known.fromUserId === myId) {
                         const progress = { done: known.acks.length + 1, total: known.recipients.length };
                         setToasts((current) => current.map((toast) => (toast.id === `sent-${cueId}` ? { ...toast, progress, body: `${name}님이 확인했어요` } : toast)));
@@ -302,7 +315,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             }
         });
         return unsubscribe;
-    }, [teamId, myId, sessionId, update, pushToast, refetch]);
+    }, [teamId, myId, sessionId, update, pushToast, refetch, confirmAck]);
 
     const detail = load.status === 'ready' ? load.detail : null;
 
@@ -377,11 +390,22 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             setPage: (page) => move({ page }),
             setBpm: (bpm) => move({ bpm }),
             sendCue,
-            ack: (id) => {
-                setToasts((current) => current.map((toast) => (toast.id === id ? { ...toast, acked: true, ttl: 1200, createdAt: Date.now() } : toast)));
-                const toast = toasts.find((item) => item.id === id);
-                const entryId = toast?.cueEntryId ?? (id.startsWith('cue-') ? id.slice(4) : null);
-                if (entryId) void post(sessionId, { op: 'ack', entryId }).catch(() => {});
+            ack: (entryId) => {
+                const current = detailRef.current;
+                if (!current || current.session.endedAt || pendingAcks.current.has(entryId)) return;
+                const { userId, name } = current.me;
+                const cue = current.cues.find(item => item.id === entryId);
+                if (!cue?.recipients.includes(userId) || cue.acks.some(ack => ack.userId === userId)) return;
+                pendingAcks.current.add(entryId);
+                void post(sessionId, { op: 'ack', entryId }).then(() => {
+                    confirmAck(entryId, { userId, name, at: new Date().toISOString() });
+                }).catch(() => {
+                    const received = detailRef.current?.cues.find(item => item.id === entryId);
+                    if (received && !received.acks.some(ack => ack.userId === userId)) {
+                        pushToast({ kind: 'error', tone: 'danger', urgency: 'normal', title: '큐 확인을 보내지 못했어요',
+                            body: '연결 후 더보기의 최근 큐에서 다시 확인해 주세요.', ttl: 5500 });
+                    }
+                }).finally(() => pendingAcks.current.delete(entryId));
             },
             dismiss,
             action: (id) => {
@@ -402,7 +426,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
                 });
             },
         };
-    }, [move, sendCue, dismiss, toasts, sessionId, router, exitHref, update, pushToast]);
+    }, [move, sendCue, dismiss, confirmAck, sessionId, router, exitHref, update, pushToast]);
 
     const model = useMemo<LiveScreenModel | null>(() => {
         if (!detail) return null;
@@ -466,6 +490,7 @@ export function useLiveSession(sessionId: string, { exitHref = '/dashboard' }: {
             connection: stream === 'online' ? 'online' : stream === 'connecting' ? 'connecting' : 'offline',
             me: { userId: me.userId, name: me.name, role: me.role, group: cueGroupOf(me.role) },
             exitHref,
+            communityHref: `/community?team=${encodeURIComponent(session.teamId)}`,
             contiHref: session.snapshot.setlistId ? `/dashboard/songs?tab=order&setlist=${encodeURIComponent(session.snapshot.setlistId)}` : '/dashboard/songs',
         };
     }, [detail, toasts, stream, exitHref]);

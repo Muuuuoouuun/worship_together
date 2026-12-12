@@ -289,7 +289,7 @@ function AckButton({ cue, onAck, size }: { cue: LiveToast; onAck: (id: string) =
     return (
         <button
             type="button"
-            onClick={() => onAck(cue.id)}
+            onClick={() => onAck(cue.cueEntryId ?? cue.id)}
             aria-label={`${cue.title} 큐 확인`}
             className={cn(
                 // 작은 확인(32px)도 누르는 자리는 위아래로 넓혀 44px 에 가깝게

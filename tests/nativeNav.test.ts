@@ -79,7 +79,7 @@ test('the app-link path list matches the AndroidManifest intent-filter', () => {
 test('the app-link path list matches the iOS universal-link setup', () => {
     // docs/ios-app.md 의 apple-app-site-association 예시: '/' 로 끝나는 항목은 한 글자 이상(?*), 아니면 그 경로와 하위 경로
     const doc = readFileSync(new URL('../docs/ios-app.md', import.meta.url), 'utf8');
-    const block = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1]).find((json) => json.includes('"applinks"'));
+    const block = [...doc.matchAll(/```json\r?\n([\s\S]*?)```/g)].map((match) => match[1]).find((json) => json.includes('"applinks"'));
     assert.ok(block, 'apple-app-site-association 예시');
     const association = JSON.parse(block) as { applinks: { details: { appIDs: string[]; components: { '/': string }[] }[] } };
     const [detail] = association.applinks.details;

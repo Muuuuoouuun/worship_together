@@ -17,9 +17,9 @@ export function SessionSkeleton() {
 }
 
 /** 무대(예배팀) 화면은 어두운 화면이라 흰 화면이 번쩍이지 않게 같은 어두운 바탕만 먼저 깝니다. */
-export function TeamModeSkeleton() {
+export function TeamModeSkeleton({ offlinePractice = false }: { offlinePractice?: boolean }) {
     return (
-        <main role="status" aria-label="예배 콘티 불러오는 중" className="min-h-dvh bg-[#070D0C]">
+        <main role="status" data-wt-offline={offlinePractice ? 'guest' : undefined} aria-label="예배 콘티 불러오는 중" className="min-h-dvh bg-[#070D0C]">
             <span className="sr-only">예배 콘티 불러오는 중…</span>
         </main>
     );

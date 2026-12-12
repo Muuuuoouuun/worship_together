@@ -4,6 +4,8 @@ import { TeamRepository } from '../lib/server/teamRepository';
 import { TeamEvents } from '../lib/server/teamEvents';
 import { LiveRepository, PRESENCE_STALE_MS } from '../lib/server/liveRepository';
 import { TeamDocs } from '../lib/server/teamDocs';
+import { getSetlistDetailsKey, sanitizeSetlistDetails } from '../lib/setlistDetailsStorage';
+import { contiSaveHook } from '../lib/server/notices';
 
 const leader = { id: 'leader-id', name: '김인도' };
 const drummer = { id: 'drum-id', name: '박드럼' };
@@ -99,6 +101,8 @@ test('cues go to present members of the target group only, acks reach the sender
         assert.equal(acks.length, 1);
         assert.deepEqual(live.detail(session.id, drummer.id).cues.find((cue) => cue.id === 'entry-1')?.acks.map((ack) => ack.name), ['한음향']);
         assert.throws(() => live.cue(session.id, leader, 'entry-4', 'not-a-cue'), /큐를 확인/);
+        live.end(session.id, leader);
+        assert.throws(() => live.ack(session.id, sound, 'entry-2'), /이미 마친/);
     } finally { teams.close(); }
 });
 
@@ -143,6 +147,70 @@ test('shared docs: editors write, members may only add comments, stale writes co
         assert.equal(listed.docs.length, 2);
         assert.equal(docs.list(team.id, sound.id, listed.cursor).docs.length, 0);
         assert.throws(() => docs.list(team.id, outsider.id), /접근/);
+    } finally { teams.close(); }
+});
+
+test('a member can comment on library and confirmed setlists without changing stored song details or sending a change notice', () => {
+    const { docs, team, teams, events } = setup();
+    try {
+        docs.afterSave = contiSaveHook(teams, docs, events);
+        const when = '2026-10-20T01:00:00Z';
+        const comment = { id: 'new', songId: 'a', author: drummer.name, text: '첫 소절부터 들어갈까요?', createdAt: when };
+        for (const raw of [
+            { setlistId: 'library', overrides: { a: { songId: 'a', targetKey: 'D', customBpm: 80, leaderNotes: '' } } },
+            { setlistId: 'published', status: 'confirmed', overrides: { a: { songId: 'a', targetKey: null, customBpm: null, notes: ['쉼'], lead: '보컬', leaderNotes: null } } },
+        ]) {
+            const key = getSetlistDetailsKey(team.id, raw.setlistId);
+            const saved = { ...raw, teamId: team.id, owner: null, comments: [], updatedAt: when };
+            const put = docs.put(team.id, leader, key, JSON.stringify(saved), 0);
+            assert.ok(put.ok);
+            const forViewer = sanitizeSetlistDetails(saved, team.id, raw.setlistId);
+            assert.ok(forViewer);
+            assert.notEqual(JSON.stringify(forViewer.overrides), JSON.stringify(raw.overrides), 'browser rewrites sparse fields and key order');
+            const added = docs.put(team.id, drummer, key, JSON.stringify({ ...forViewer, comments: [comment] }), put.version);
+            assert.ok(added.ok);
+            const result = JSON.parse(docs.raw(team.id, key)!);
+            assert.equal(JSON.stringify(result.overrides), JSON.stringify(saved.overrides));
+            assert.deepEqual(result.comments, [comment]);
+            assert.ok(!teams.planning(team.id, sound.id).notifications.some(item => item.title === '확정된 콘티가 바뀌었어요'));
+        }
+    } finally { teams.close(); }
+});
+
+test('comment-only writes cannot alter ownership, content, authors or previous comments', () => {
+    const { docs, team, teams } = setup();
+    try {
+        const key = getSetlistDetailsKey(team.id, 'set-1');
+        const previous = { id: 'old', songId: 'a', text: '먼저 시작', author: leader.name, createdAt: '2026-10-21T00:00:00Z' };
+        const addition = { ...previous, id: 'new', text: '네', author: drummer.name };
+        const override = { songId: 'a', targetKey: 'G', customBpm: null, leaderNotes: '', transitionNote: '4마디' };
+        const stored = { teamId: team.id, setlistId: 'set-1', status: 'confirmed', owner: leader.name, overrides: { a: override }, comments: [previous] };
+        const saved = docs.put(team.id, leader, key, JSON.stringify(stored), 0);
+        assert.ok(saved.ok);
+        const view = sanitizeSetlistDetails(stored, team.id, 'set-1')!;
+        const submitted = { ...view, comments: [previous, addition] };
+        const deny = (change: object) => {
+            const result = docs.put(team.id, drummer, key, JSON.stringify({ ...submitted, ...change }), saved.version);
+            assert.ok(!result.ok && result.denied);
+            assert.equal(docs.raw(team.id, key), JSON.stringify(stored));
+        };
+        for (const change of [
+            { owner: drummer.name }, { status: 'draft' }, { extra: true }, { setlistId: 'other' }, { teamId: 'other' },
+            { overrides: {} }, { comments: [addition] }, { comments: [previous, previous, addition] },
+            { comments: [{ ...previous, text: '수정' }, addition] }, { comments: [previous, { ...addition, author: sound.name }] },
+            { comments: [previous, { ...addition, id: previous.id }] }, { comments: [previous, { ...addition, text: ' ' }] },
+        ]) deny(change);
+        for (const change of [{ targetKey: 'B' }, { customBpm: 999 }, { extra: true }, { transitionNote: '삭제' }, { lead: '다른 사람' }]) {
+            deny({ overrides: { a: { ...view.overrides.a, ...change } } });
+        }
+        assert.throws(() => docs.put(team.id, outsider, key, JSON.stringify(submitted), saved.version), /접근/);
+        const first = { teamId: team.id, setlistId: 'new', overrides: {}, owner: null, comments: [addition] };
+        const newKey = getSetlistDetailsKey(team.id, first.setlistId);
+        for (const change of [{ status: 'confirmed' }, { owner: drummer.name }, { overrides: { a: override } }, { extra: true }, { teamId: 'other' }]) {
+            const result = docs.put(team.id, drummer, newKey, JSON.stringify({ ...first, ...change }), 0);
+            assert.ok(!result.ok && result.denied);
+        }
+        assert.ok(docs.put(team.id, drummer, newKey, JSON.stringify(first), 0).ok);
     } finally { teams.close(); }
 });
 

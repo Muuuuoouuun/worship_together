@@ -10,5 +10,5 @@ export default async function LiveSessionPage({ params }: { params: Promise<{ se
     const { sessionId } = await params;
     const viewer = await getViewer();
     if (!viewer) redirect(`/login?callbackUrl=${encodeURIComponent(`/live/${sessionId}`)}`);
-    return <LiveSessionScreen sessionId={sessionId} />;
+    return <LiveSessionScreen key={`${viewer.user.id}:${sessionId}`} sessionId={sessionId} userId={viewer.user.id} teamIds={viewer.teams.map(team => team.id)} />;
 }

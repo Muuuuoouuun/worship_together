@@ -1,7 +1,7 @@
 'use client';
 
 import { createClientId } from '@/lib/clientId';
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, ChevronLeft, ChevronRight, Copy, Delete, Download, Eraser, FileUp, Hand, Highlighter, ImageDown, Keyboard, ListMusic, Maximize2, Minimize2, Moon, MoveUpRight, Music2, Pencil, Printer, Redo2, RotateCw, Share2, Sparkles, Square, Sun, SunDim, Trash2, Type, Undo2, X } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
@@ -19,7 +19,7 @@ import {
     readSheet,
     rekeySheet,
     rotateSheetPage,
-    saveSheet,
+    prepareSheetSave,
     sheetKey,
     SHEET_COLORS,
     validateSheet,
@@ -62,9 +62,6 @@ import {
     SONG_FORM_TINT_OPACITY,
 } from '@/lib/songFormMarkup';
 import { readSongForm } from '@/lib/songFormStorage';
-import { isOnlineTeam } from '@/lib/teamDocSync';
-
-const noopSubscribe = () => () => {};
 import SongFormScoreOverlay, { type SongFormOverlayDisplayMode } from './SongFormScoreOverlay';
 import SongFormMarkup, { SongFormMarkupPlaceholder, SongFormSectionMarker } from './SongFormMarkup';
 import SheetInkLayer from './SheetInkLayer';
@@ -73,6 +70,8 @@ import MarkPartPicker, { MarkPartFilter } from './MarkPartPicker';
 
 type Props = {
     teamId: string;
+    actor: string | null;
+    canShare: boolean;
     songId: string;
     title: string;
     page: number;
@@ -178,6 +177,8 @@ const button = pill;
 
 function SheetAnnotationWorkspace({
     teamId,
+    actor,
+    canShare,
     songId,
     title,
     page: livePage,
@@ -252,10 +253,10 @@ function SheetAnnotationWorkspace({
     const { isFullscreen, isSupported: isFullscreenSupported, toggleFullscreen } = useFullscreen();
     const { isActive: isWakeLockActive, isSupported: isWakeLockSupported, toggle: toggleWakeLock } = useScreenWakeLock(true);
 
-    const draftKey = sheetKey(teamId, songId);
-    // 로그인한 온라인 팀이면 공유본이 팀원 모두에게 동기화됩니다 (첫 그림은 서버와 같게 false).
-    const onlineTeam = useSyncExternalStore(noopSubscribe, () => isOnlineTeam(teamId), () => false);
-    const publishedKey = sheetKey(teamId, songId, true);
+    const draftKey = sheetKey(teamId, songId, false, actor);
+    const saveDraft = useMemo(() => prepareSheetSave(draftKey), [draftKey]);
+    const onlineTeam = actor !== null;
+    const publishedKey = sheetKey(teamId, songId, true, actor);
     const shown = view === 'draft' ? draft : published;
     const keyInfo = shown ? sheetKeyInfo(shown) : null;
     const isEditingOtherPage = !canTurnPage && editPage !== null && editPage !== livePage && editPage <= (shown?.pages.length ?? 0);
@@ -305,52 +306,6 @@ function SheetAnnotationWorkspace({
         enabled: canTurnPage && Boolean(shown?.pages.length) && !selectedSongFormMark,
     });
 
-    // Ctrl/⌘+Z undoes and Ctrl/⌘+Shift+Z or Ctrl+Y redoes, outside text fields.
-    useEffect(() => {
-        if (view !== 'draft') return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (isTypingTarget(event.target) || !(event.metaKey || event.ctrlKey) || event.altKey || busy) return;
-            const key = event.key.toLowerCase();
-            if (key === 'z' && !event.shiftKey) {
-                event.preventDefault();
-                undo();
-            } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.metaKey)) {
-                event.preventDefault();
-                redo();
-            }
-        };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    });
-
-    // 송폼 tool: arrow keys nudge the selected band or marker (Shift for bigger steps), Delete removes a marker.
-    useEffect(() => {
-        if (!selectedSongFormMark) return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
-            const arrow = ARROW_STEPS[event.key];
-            if (arrow) {
-                event.preventDefault();
-                const step = event.shiftKey ? NUDGE_STEP_LARGE : NUDGE_STEP;
-                nudgeSongFormMark(selectedSongFormMark.id, arrow[0] * step, arrow[1] * step);
-            } else if (event.key === 'Escape') {
-                setSelectedSongFormId(null);
-            } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSongFormMark.kind === 'section') {
-                event.preventDefault();
-                removeMark(selectedSongFormMark.id);
-                setSelectedSongFormId(null);
-            }
-        };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    });
-
-    // The ink layer is memoized; it gets a stable eraser callback that reaches the current page.
-    useEffect(() => {
-        removeMarkRef.current = removeMark;
-    });
-    const eraseMark = useCallback((id: string) => removeMarkRef.current(id), []);
-
     // Print once the burned page images have decoded; clean up when the print dialog closes.
     useEffect(() => {
         if (!printImages) return;
@@ -370,16 +325,15 @@ function SheetAnnotationWorkspace({
 
     // A save held back during a burst of nudges still lands if the song changes or the view closes.
     useEffect(() => {
-        const key = draftKey;
         return () => {
             if (lazySaveRef.current === null) return;
             window.clearTimeout(lazySaveRef.current);
             lazySaveRef.current = null;
             const doc = documentRef.current;
             // Behind any write still queued, so an older copy can't land after this one.
-            if (doc) writeQueue.current = writeQueue.current.catch(() => {}).then(() => saveSheet(key, doc));
+            if (doc) writeQueue.current = writeQueue.current.catch(() => {}).then(() => saveDraft(doc));
         };
-    }, [draftKey]);
+    }, [saveDraft]);
 
     useEffect(() => {
         let active = true;
@@ -430,8 +384,11 @@ function SheetAnnotationWorkspace({
      */
     function persist(next: SheetDocument, lazy = false, record = true) {
         const prev = documentRef.current;
-        const now = Date.now();
-        if (record) setHistory((current) => recordSheetChange(current, prev, next, now, lazy));
+        if (record) {
+            // Arrow-key edits already stamp the document before they reach the history queue.
+            const changedAt = Date.parse(next.updatedAt);
+            setHistory((current) => recordSheetChange(current, prev, next, changedAt, lazy));
+        }
         documentRef.current = next;
         setDraft(next);
         setStatus('저장 중…');
@@ -452,7 +409,7 @@ function SheetAnnotationWorkspace({
     function queueSave(next: SheetDocument) {
         writeQueue.current = writeQueue.current
             .catch(() => {})
-            .then(() => saveSheet(draftKey, next));
+            .then(() => saveDraft(next));
         void writeQueue.current.then(
             // Keeps a message set after the edit (e.g. which words became custom chips).
             () => setStatus((current) => (current === '저장 중…' ? '내 필기 저장됨 · 전체 공유 전' : current)),
@@ -462,14 +419,15 @@ function SheetAnnotationWorkspace({
 
     async function upload(files: File[], sharedFile = false) {
         const file = files[0];
-        if (!file) return;
+        if (!file || (sharedFile && !canShare)) return;
         setBusy(true);
         let firstNewPage = 1;
         try {
             if (sharedFile) {
                 if (file.size > 35 * 1024 * 1024) throw new Error('공유 파일은 35MB 이하로 선택해주세요.');
+                const share = prepareSheetSave(publishedKey);
                 const next = validateSheet(JSON.parse(await file.text()));
-                await saveSheet(publishedKey, next);
+                await share(next);
                 setPublished(next);
                 setView('published');
                 channelRef.current?.postMessage('published');
@@ -867,9 +825,8 @@ function SheetAnnotationWorkspace({
         }
 
         if (tool === 'eraser' && (event.buttons === 1 || event.pointerType === 'touch')) {
-            const now = performance.now();
-            if (now - lastEraserCheckRef.current < 25) return;
-            lastEraserCheckRef.current = now;
+            if (event.timeStamp - lastEraserCheckRef.current < 25) return;
+            lastEraserCheckRef.current = event.timeStamp;
             const [x, y] = position(event.clientX, event.clientY, event.currentTarget);
             const currentMarks = marksForParts(documentRef.current?.pages[page - 1]?.marks ?? [], viewParts);
             const ratio = activePage ? activePage.height / activePage.width : 1;
@@ -1005,6 +962,52 @@ function SheetAnnotationWorkspace({
         setStatus('다시 실행했습니다.');
     }
 
+    // Ctrl/⌘+Z undoes and Ctrl/⌘+Shift+Z or Ctrl+Y redoes, outside text fields.
+    useEffect(() => {
+        if (view !== 'draft') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (isTypingTarget(event.target) || !(event.metaKey || event.ctrlKey) || event.altKey || busy) return;
+            const key = event.key.toLowerCase();
+            if (key === 'z' && !event.shiftKey) {
+                event.preventDefault();
+                undo();
+            } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.metaKey)) {
+                event.preventDefault();
+                redo();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    });
+
+    // 송폼 tool: arrow keys nudge the selected band or marker (Shift for bigger steps), Delete removes a marker.
+    useEffect(() => {
+        if (!selectedSongFormMark) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+            const arrow = ARROW_STEPS[event.key];
+            if (arrow) {
+                event.preventDefault();
+                const step = event.shiftKey ? NUDGE_STEP_LARGE : NUDGE_STEP;
+                nudgeSongFormMark(selectedSongFormMark.id, arrow[0] * step, arrow[1] * step);
+            } else if (event.key === 'Escape') {
+                setSelectedSongFormId(null);
+            } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedSongFormMark.kind === 'section') {
+                event.preventDefault();
+                removeMark(selectedSongFormMark.id);
+                setSelectedSongFormId(null);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    });
+
+    // The ink layer is memoized; it gets a stable eraser callback that reaches the current page.
+    useEffect(() => {
+        removeMarkRef.current = removeMark;
+    });
+    const eraseMark = useCallback((id: string) => removeMarkRef.current(id), []);
+
     async function handleRotatePage() {
         const current = documentRef.current;
         if (!current?.pages[page - 1]) return;
@@ -1066,16 +1069,17 @@ function SheetAnnotationWorkspace({
     }
 
     async function publish() {
-        if (!draft) return;
+        if (!draft || !canShare) return;
         setBusy(true);
         try {
+            const share = prepareSheetSave(publishedKey);
             await writeQueue.current;
-            await saveSheet(publishedKey, draft);
+            await share(draft);
             setPublished(draft);
             setView('published');
             channelRef.current?.postMessage('published');
             // 로그인한 온라인 팀이면 팀 동기화가 팀원 모두의 기기로 보냅니다 (lib/teamDocSync).
-            setStatus(isOnlineTeam(teamId) ? '팀 공유본을 저장했어요 · 팀원 모두의 기기와 예배 중 악보에 보여요.' : '이 브라우저의 팀 공유본 갱신됨 · 다른 기기는 공유 파일을 전달해주세요.');
+            setStatus(onlineTeam ? '팀 공유본을 저장했어요 · 팀원 모두의 기기와 예배 중 악보에 보여요.' : '이 브라우저의 팀 공유본 갱신됨 · 다른 기기는 공유 파일을 전달해주세요.');
         } catch {
             setStatus('공유본 저장 실패 · 다시 시도해주세요.');
         } finally {
@@ -1350,11 +1354,11 @@ function SheetAnnotationWorkspace({
             <div>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                     <h3 className="text-[17px] font-semibold tracking-tight text-foreground">악보 · 필기</h3>
-                    <span className="text-xs text-muted-foreground">{onlineTeam ? '팀원 모두와 공유' : '이 기기에 저장'}</span>
+                    <span className="text-xs text-muted-foreground">{onlineTeam ? '내 계정에 저장' : '이 기기에 저장'}</span>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
                     {onlineTeam
-                        ? '내 필기를 저장한 뒤 전체 공유본으로 확정하면 팀원 모두의 기기와 예배 중 악보에 보여요.'
+                        ? '팀 공유본을 내 필기로 복사하면 공유본을 바꾸지 않고 표시를 추가할 수 있어요.'
                         : '내 필기를 저장한 뒤 전체 공유본으로 확정하세요. 다른 기기로는 악보와 필기가 담긴 공유 파일을 전달합니다.'}
                 </p>
             </div>
@@ -1375,13 +1379,13 @@ function SheetAnnotationWorkspace({
                     />
                 </label>
                 <label className={cn(pill, 'cursor-pointer has-[input:disabled]:opacity-40')}>
-                    공유 파일 열기
+                    {onlineTeam ? '공유 파일을 팀에 게시' : '공유 파일 열기'}
                     <input
-                        aria-label="공유 악보 파일 열기"
+                        aria-label={onlineTeam ? '공유 악보 파일을 팀에 게시' : '공유 악보 파일 열기'}
                         className="sr-only"
                         type="file"
                         accept="application/json,.json"
-                        disabled={busy || !loaded}
+                        disabled={!canShare || busy || !loaded}
                         onChange={(e) => {
                             void upload(Array.from(e.target.files ?? []), true);
                             e.target.value = '';
@@ -1992,7 +1996,7 @@ function SheetAnnotationWorkspace({
                         다음
                     </button>
                     {!isDualPage && (
-                        <button type="button" className={pill} aria-label="악보 확대 전환" onClick={() => setZoom(zoom === 1 ? 1.5 : 1)}>
+                        <button type="button" className={pill} aria-label={zoom === 1 ? '악보 확대 150%' : '악보 맞춤'} onClick={() => setZoom(zoom === 1 ? 1.5 : 1)}>
                             {zoom === 1 ? '확대 150%' : '맞춤'}
                         </button>
                     )}
@@ -2109,10 +2113,10 @@ function SheetAnnotationWorkspace({
                                 type="button"
                                 className={button}
                                 disabled={busy}
-                                aria-label="반음 올리기 (키업)"
+                                aria-label="키업 · 반음 올리기"
                                 onClick={() => void changeScoreKey(stepKey(keyInfo.key, 1))}
                             >
-                                ▲ 키업
+                                <span aria-hidden="true">▲</span> 키업
                             </button>
                         </>
                     ) : (
@@ -2320,7 +2324,7 @@ function SheetAnnotationWorkspace({
                 <button
                     type="button"
                     className={cn(buttonVariants({ size: 'sm' }), 'h-10 touch-manipulation px-4 text-sm')}
-                    disabled={!draft || busy}
+                    disabled={!canShare || !draft || busy}
                     onClick={() => void publish()}
                 >
                     <Share2 size={16} /> 전체 공유본으로 저장

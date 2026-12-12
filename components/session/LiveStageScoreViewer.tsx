@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     Activity,
     Bell,
@@ -36,18 +36,19 @@ import { useFullscreen } from '@/hooks/useFullscreen';
 import BeatIndicator from '@/components/session/BeatIndicator';
 import StageClickControls from '@/components/session/StageClickControls';
 import { isStageAudioEnabled, setStageAudioEnabled, playStageCueSound } from '@/lib/stageAudioCue';
-import { readSongStageNote, saveSongStageNote, STAGE_NOTE_CHANGED_EVENT } from '@/lib/stageNotesStorage';
+import { readSongStageNote, saveSongStageNote, subscribeSongStageNotes } from '@/lib/stageNotesStorage';
+import { isLocalSheetTeam } from '@/lib/sheetStorage';
+import { currentOnlineActor, subscribeSyncStatus } from '@/lib/teamDocSync';
 import { getCueCategory } from '@/types/session';
 import {
     createSampleSheetDocument,
     readSheet,
-    saveSheet,
     sheetKey,
     type SheetDocument,
     type SheetMark,
 } from '@/lib/sheetAnnotations';
 import { marksForParts, marksNotIn, PART_ALL_LABEL, PART_LABELS, parsePart, SHEET_PARTS } from '@/lib/markParts';
-import SongFormScoreOverlay, { type SongFormOverlayDisplayMode } from './SongFormScoreOverlay';
+import { LiveSongFormStrip, type SongFormOverlayDisplayMode } from './SongFormScoreOverlay';
 import SongFormMarkup, { SongFormSectionMarker } from './SongFormMarkup';
 import SheetInkLayer from './SheetInkLayer';
 import { normalizeKey } from '@/lib/leadSheet';
@@ -68,14 +69,16 @@ export interface LiveStageScoreViewerProps {
     currentBpm?: number | null;
     bpmEnabled?: boolean;
     isActive?: boolean;
-    currentSection?: string | null;
-    nextSection?: string | null;
+    sections: readonly string[];
+    currentSectionIndex: number;
     page: number;
     onPageChange: (page: number) => void;
     canTurnPage: boolean;
     latestCueMessage?: string | null;
     latestCueRole?: string | null;
     latestCueAccent?: string | null;
+    /** 수신한 큐가 실제로 만들어진 시각(ISO 8601). */
+    latestCueAt?: string | null;
     stageLocked?: boolean;
     onToggleStageLock?: () => void;
     onSwitchToBpmMode?: () => void;
@@ -91,7 +94,7 @@ export interface LiveStageScoreViewerProps {
     leaderPage?: number | null;
     onBpmChange?: (bpm: number) => void;
     onSendCue?: (message: string, targetRole?: string) => void;
-    onSelectSection?: (section: string) => void;
+    onSelectSection?: (index: number) => void;
     participantCount?: number;
     realtimeStatus?: string;
     lastSentDeliveryLabel?: string;
@@ -102,8 +105,42 @@ export interface LiveStageScoreViewerProps {
     cueTools?: boolean;
 }
 
-export default function LiveStageScoreViewer({
+type StageSheet = {
+    key: string;
+    source: 'published' | 'draft' | 'empty' | 'preparing' | 'sample' | 'failed';
+    sheet: SheetDocument | null;
+    personal?: SheetDocument | null;
+    previewPage?: number;
+};
+
+type StageCue = { message: string; role?: string | null; accent?: string | null; at?: string | null; sent?: boolean };
+
+function cueTime(at?: string | null): string {
+    if (!at) return '';
+    const date = new Date(at);
+    return Number.isFinite(date.getTime()) ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+}
+
+function triggerHaptic(pattern: number | number[] = 15) {
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+            navigator.vibrate?.(pattern);
+        } catch {}
+    }
+}
+
+export default function LiveStageScoreViewer(props: LiveStageScoreViewerProps) {
+    const actor = useSyncExternalStore(subscribeSyncStatus, () => currentOnlineActor(props.teamId), () => null);
+    if (!actor && !isLocalSheetTeam(props.teamId)) {
+        return <section role="status" className="p-4 text-sm text-muted-foreground">악보를 열기 위해 팀 계정을 확인하고 있어요.</section>;
+    }
+    // 계정이 바뀌면 열려 있던 메모 편집기와 필기 레이어까지 한 번에 닫는다.
+    return <AccountScoreViewer key={JSON.stringify([actor, props.teamId])} {...props} actor={actor} />;
+}
+
+function AccountScoreViewer({
     teamId,
+    actor,
     songId,
     title,
     originalKey,
@@ -114,20 +151,22 @@ export default function LiveStageScoreViewer({
     currentBpm,
     bpmEnabled = false,
     isActive = true,
-    currentSection,
-    page,
-    onPageChange,
-    canTurnPage,
+    sections,
+    currentSectionIndex,
+    page: livePage,
+    onPageChange: changeLivePage,
+    canTurnPage: mayControl,
     latestCueMessage,
     latestCueRole,
     latestCueAccent,
+    latestCueAt,
     stageLocked = false,
     onToggleStageLock,
     onSwitchToBpmMode,
     onPrevSong,
     onNextSong,
-    hasPrevSong = false,
-    hasNextSong = false,
+    hasPrevSong: previousAvailable = false,
+    hasNextSong: nextAvailable = false,
     nextSongTitle,
     prevSongTitle,
     songs,
@@ -141,13 +180,28 @@ export default function LiveStageScoreViewer({
     realtimeStatus = 'connected',
     lastSentDeliveryLabel,
     cueTools = true,
-}: LiveStageScoreViewerProps) {
-    const [sheet, setSheet] = useState<SheetDocument | null>(null);
-    const [sheetSource, setSheetSource] = useState<'published' | 'draft'>('published');
-    /** My own draft, when it can be drawn over the team copy (same page count). */
-    const [personalSheet, setPersonalSheet] = useState<SheetDocument | null>(null);
-    const [loaded, setLoaded] = useState(false);
-    const [cueBanner, setCueBanner] = useState<{ message: string; role?: string | null; accent?: string | null } | null>(null);
+}: LiveStageScoreViewerProps & { actor: string | null }) {
+    const [loadedSheet, setLoadedSheet] = useState<StageSheet | null>(null);
+    const publishedKey = sheetKey(teamId, songId, true, actor);
+    const current = loadedSheet?.key === publishedKey ? loadedSheet : null;
+    const sheet = current?.sheet ?? null;
+    const sheetSource = current?.source;
+    const personalSheet = current?.personal ?? null;
+    const sample = sheetSource === 'sample';
+    const page = sample ? current?.previewPage ?? 1 : livePage;
+    const currentSection = sections[currentSectionIndex] ?? null;
+    const canControl = mayControl && isActive && !stageLocked;
+    const canTurnPage = canControl || (sample && !stageLocked);
+    const hasPrevSong = canControl && !sample && previousAvailable;
+    const hasNextSong = canControl && !sample && nextAvailable;
+    const onPageChange = useCallback((next: number) => {
+        if (sample && current) {
+            setLoadedSheet(previous => previous === current ? { ...current, previewPage: next } : previous);
+        } else if (canControl) {
+            changeLivePage(next);
+        }
+    }, [sample, current, canControl, changeLivePage]);
+    const [cueBanner, setCueBanner] = useState<StageCue | null>(null);
     const [pageTurnFlash, setPageTurnFlash] = useState<'prev' | 'next' | null>(null);
     const [isFollowLeader, setIsFollowLeader] = useState<boolean>(true);
     const [showSetlistDrawer, setShowSetlistDrawer] = useState<boolean>(false);
@@ -160,16 +214,16 @@ export default function LiveStageScoreViewer({
         if (typeof window === 'undefined') return 'first_page_only';
         return (window.localStorage.getItem('wt_score_songform_mode') as SongFormOverlayDisplayMode) || 'first_page_only';
     });
-    const channelRef = useRef<BroadcastChannel | null>(null);
 
     // Audio cue in-ear chime & Floating Cue Dial & Sound Targets
     const [audioCueEnabled, setAudioCueEnabled] = useState<boolean>(() => isStageAudioEnabled());
     const [showFloatingCueDial, setShowFloatingCueDial] = useState<boolean>(false);
     const [soundTarget, setSoundTarget] = useState<'내 모니터' | '보컬' | '건반' | '기타' | '드럼' | '전체'>('내 모니터');
-    const [stageNote, setStageNote] = useState<string>(() => readSongStageNote(teamId, songId));
-    const [isEditingNote, setIsEditingNote] = useState<boolean>(false);
-    const [noteDraft, setNoteDraft] = useState<string>('');
-    const [recentCues, setRecentCues] = useState<Array<{ id: string; message: string; role?: string | null; time: string }>>([]);
+    const stageNote = useSyncExternalStore(subscribeSongStageNotes, () => readSongStageNote(teamId, songId, actor), () => '');
+    const [editingNote, setEditingNote] = useState<{ songId: string; text: string; failed?: boolean } | null>(null);
+    const noteDraft = editingNote?.songId === songId ? editingNote : null;
+    const [recentCues, setRecentCues] = useState<Array<StageCue & { id: number }>>([]);
+    const [lastReceived, setLastReceived] = useState<StageCue | null>(null);
     const [showRecentCuesDrawer, setShowRecentCuesDrawer] = useState<boolean>(false);
     const [showPedalShortcutsModal, setShowPedalShortcutsModal] = useState<boolean>(false);
 
@@ -184,43 +238,27 @@ export default function LiveStageScoreViewer({
         }
     };
 
-    // Stage note sync across team
-    useEffect(() => {
-        setStageNote(readSongStageNote(teamId, songId));
-        setIsEditingNote(false);
-    }, [teamId, songId]);
-
-    useEffect(() => {
-        const handleNoteChange = (e: Event) => {
-            const customEvent = e as CustomEvent<{ teamId: string; songId: string; note: string }>;
-            if (customEvent.detail && customEvent.detail.songId === songId && customEvent.detail.teamId === teamId) {
-                setStageNote(customEvent.detail.note);
-            }
-        };
-        window.addEventListener(STAGE_NOTE_CHANGED_EVENT, handleNoteChange);
-        return () => window.removeEventListener(STAGE_NOTE_CHANGED_EVENT, handleNoteChange);
-    }, [teamId, songId]);
-
     const handleSaveNote = () => {
-        saveSongStageNote(teamId, songId, noteDraft);
-        setStageNote(noteDraft.trim());
-        setIsEditingNote(false);
+        if (!noteDraft) return;
+        if (!saveSongStageNote(teamId, songId, noteDraft.text, actor)) {
+            setEditingNote({ ...noteDraft, failed: true });
+            return;
+        }
+        setEditingNote(null);
         triggerHaptic(20);
     };
 
     // BPM & Pulse Mode states
-    const [effectiveBpm, setEffectiveBpm] = useState<number>(() => currentBpm ?? 120);
+    // 탭 템포는 이 곡의 BPM을 직접 바꾸는 동안만 우선합니다.
+    const baseBpm = currentBpm && Number.isFinite(currentBpm) ? currentBpm : 120;
+    const [tempo, setTempo] = useState<{ songId: string; base: number; bpm: number } | null>(null);
+    if (tempo && (tempo.songId !== songId || tempo.base !== baseBpm)) setTempo(null);
+    const effectiveBpm = tempo?.bpm ?? baseBpm;
     const [showBpmPopover, setShowBpmPopover] = useState<boolean>(false);
     const [pulseMode, setPulseMode] = useState<'dot' | 'edge' | 'fullscreen' | 'giant'>(() => {
         if (typeof window === 'undefined') return 'dot';
         return (window.localStorage.getItem('wt_bpm_pulse_mode') as 'dot' | 'edge' | 'fullscreen' | 'giant') || 'dot';
     });
-
-    useEffect(() => {
-        if (currentBpm && Number.isFinite(currentBpm)) {
-            setEffectiveBpm(currentBpm);
-        }
-    }, [currentBpm]);
 
     useEffect(() => {
         try {
@@ -230,10 +268,10 @@ export default function LiveStageScoreViewer({
 
     const updateBpm = useCallback((newBpm: number) => {
         const clamped = Math.max(30, Math.min(280, newBpm));
-        setEffectiveBpm(clamped);
+        setTempo({ songId, base: baseBpm, bpm: clamped });
         onBpmChange?.(clamped);
         triggerHaptic(10);
-    }, [onBpmChange]);
+    }, [songId, baseBpm, onBpmChange]);
 
     const tapTimesRef = useRef<number[]>([]);
     const handleTapTempo = useCallback(() => {
@@ -260,17 +298,16 @@ export default function LiveStageScoreViewer({
     // The key played this week: the setlist's key first, then the library's original key.
     const songKey = resolveKey(originalKey, targetKey);
     const loadSampleSheet = async () => {
+        if (!current || sheet || sheetSource === 'preparing') return;
+        // 이 화면에만 있는 미리보기입니다. 팀 공유본이나 내 필기본에 쓰지 않습니다.
+        const request: StageSheet = { key: publishedKey, source: 'preparing', sheet: null };
+        setLoadedSheet(previous => previous === current ? request : previous);
         try {
-            // Drawn in the key played this week when it is known (major keys).
-            const sampleDoc = await createSampleSheetDocument(title, normalizeKey(songKey.key) ?? 'C');
-            const publishedKey = sheetKey(teamId, songId, true);
-            await saveSheet(publishedKey, sampleDoc);
-            setSheet(sampleDoc);
-            setSheetSource('published');
-            channelRef.current?.postMessage('published');
-            triggerHaptic(20);
-        } catch (e) {
-            console.error('Failed to load sample sheet', e);
+            const doc = await createSampleSheetDocument('연습용 샘플', normalizeKey(songKey.key) ?? 'C');
+            // 그리는 사이에 곡이 바뀌거나 팀 악보가 도착하면 그쪽을 유지합니다.
+            setLoadedSheet(previous => previous === request ? { ...request, source: 'sample', sheet: doc, previewPage: 1 } : previous);
+        } catch {
+            setLoadedSheet(previous => previous === request ? { ...request, source: 'failed' } : previous);
         }
     };
 
@@ -300,7 +337,6 @@ export default function LiveStageScoreViewer({
     );
 
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const cueTimeoutRef = useRef<number | null>(null);
     const flashTimeoutRef = useRef<number | null>(null);
 
     const { isFullscreen, isSupported: isFullscreenSupported, toggleFullscreen } = useFullscreen();
@@ -332,15 +368,6 @@ export default function LiveStageScoreViewer({
         } catch {}
     }, [isAmberShield]);
 
-    // Tactile feedback helper
-    const triggerHaptic = (pattern: number | number[] = 15) => {
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-            try {
-                navigator.vibrate?.(pattern);
-            } catch {}
-        }
-    };
-
     // Flash turn feedback indicator
     const showPageTurnFlash = (direction: 'prev' | 'next') => {
         setPageTurnFlash(direction);
@@ -366,63 +393,52 @@ export default function LiveStageScoreViewer({
         return true;
     };
 
+    const showCue = (cue: StageCue) => {
+        setCueBanner(cue);
+        setRecentCues(prev => [{ ...cue, role: cue.role ?? '팀 신호', id: (prev[0]?.id ?? 0) + 1 }, ...prev.slice(0, 7)]);
+    };
+
+    // 같은 큐를 다시 그리거나 설정을 바꿀 때는 기록을 중복하지 않습니다.
+    if (latestCueMessage && (
+        lastReceived?.message !== latestCueMessage || lastReceived.role !== latestCueRole ||
+        lastReceived.accent !== latestCueAccent || lastReceived.at !== latestCueAt
+    )) {
+        const cue = { message: latestCueMessage, role: latestCueRole, accent: latestCueAccent, at: latestCueAt };
+        setLastReceived(cue);
+        showCue(cue);
+    } else if (!latestCueMessage && lastReceived) {
+        setLastReceived(null);
+    }
+
     const handleSendStageCue = (message: string) => {
         triggerHaptic([20, 30]);
-        const cat = getCueCategory(message);
-        if (audioCueEnabled) {
-            try {
-                playStageCueSound(cat);
-            } catch {}
-        }
-        setCueBanner({
-            message,
-            role: '내 발신',
-            accent: '#f59e0b',
-        });
-        setRecentCues((prev) => [
-            {
-                id: `cue_${Date.now()}`,
-                message,
-                role: '내 발신',
-                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            },
-            ...prev.slice(0, 7),
-        ]);
-        if (cueTimeoutRef.current) {
-            window.clearTimeout(cueTimeoutRef.current);
-        }
-        cueTimeoutRef.current = window.setTimeout(() => {
-            setCueBanner(null);
-            cueTimeoutRef.current = null;
-        }, 5000);
-
+        showCue({ message, role: '내 발신', accent: '#f59e0b', sent: true, at: new Date().toISOString() });
         onSendCue?.(message, 'leader');
     };
 
     // Load sheet document & listen to live updates via BroadcastChannel
     useEffect(() => {
         let active = true;
-        const draftKey = sheetKey(teamId, songId, false);
-        const publishedKey = sheetKey(teamId, songId, true);
+        let latest = 0;
+        const draftKey = sheetKey(teamId, songId, false, actor);
 
         const reload = async () => {
+            const request = ++latest;
             try {
                 const [published, draft] = await Promise.all([readSheet(publishedKey), readSheet(draftKey)]);
-                if (!active) return;
-                setPersonalSheet(published && published.pages.length > 0 && draft?.pages.length === published.pages.length ? draft : null);
+                if (!active || request !== latest) return;
                 if (published && published.pages.length > 0) {
-                    setSheet(published);
-                    setSheetSource('published');
+                    const personal = draft?.pages.length === published.pages.length ? draft : null;
+                    setLoadedSheet({ key: publishedKey, source: 'published', sheet: published, personal });
                 } else if (draft && draft.pages.length > 0) {
-                    setSheet(draft);
-                    setSheetSource('draft');
+                    setLoadedSheet({ key: publishedKey, source: 'draft', sheet: draft });
                 } else {
-                    setSheet(null);
+                    setLoadedSheet({ key: publishedKey, source: 'empty', sheet: null });
                 }
             } catch {
-                if (active) setSheet(null);
-            } finally {
-                if (active) setLoaded(true);
+                if (active && request === latest) {
+                    setLoadedSheet(previous => previous?.key === publishedKey && previous.sheet ? previous : { key: publishedKey, source: 'failed', sheet: null });
+                }
             }
         };
 
@@ -431,7 +447,6 @@ export default function LiveStageScoreViewer({
         const channel = typeof BroadcastChannel !== 'undefined'
             ? new BroadcastChannel(`sheet:${teamId}:${songId}`)
             : null;
-        channelRef.current = channel;
 
         if (channel) {
             channel.onmessage = () => {
@@ -442,24 +457,23 @@ export default function LiveStageScoreViewer({
         return () => {
             active = false;
             channel?.close();
-            channelRef.current = null;
         };
-    }, [teamId, songId]);
+    }, [teamId, songId, publishedKey, actor]);
 
     // Leader Follow Sync: Automatically follow leader unless manually overridden
     useEffect(() => {
-        if (!isFollowLeader) return;
+        if (!isFollowLeader || sample || !canControl) return;
         if (leaderSongId && leaderSongId !== songId && onSelectSong) {
             onSelectSong(leaderSongId);
         }
-    }, [leaderSongId, isFollowLeader, songId, onSelectSong]);
+    }, [leaderSongId, isFollowLeader, songId, onSelectSong, sample, canControl]);
 
     useEffect(() => {
-        if (!isFollowLeader) return;
+        if (!isFollowLeader || sample || !canControl) return;
         if (typeof leaderPage === 'number' && leaderPage > 0 && leaderPage !== page) {
-            onPageChange(leaderPage);
+            changeLivePage(leaderPage);
         }
-    }, [leaderPage, isFollowLeader, page, onPageChange]);
+    }, [leaderPage, isFollowLeader, page, changeLivePage, sample, canControl]);
 
     // Bluetooth Foot Pedal & Keyboard Navigation
     usePageTurner({
@@ -515,10 +529,9 @@ export default function LiveStageScoreViewer({
                 e.preventDefault();
                 setShowFloatingCueDial((prev) => !prev);
                 triggerHaptic(15);
-            } else if (e.code === 'KeyM') {
+            } else if (e.code === 'KeyM' && canControl && !sample) {
                 e.preventDefault();
-                setNoteDraft(stageNote);
-                setIsEditingNote((prev) => !prev);
+                setEditingNote((prev) => prev?.songId === songId ? null : { songId, text: stageNote });
             } else if (e.code === 'KeyH') {
                 e.preventDefault();
                 setShowRecentCuesDrawer((prev) => !prev);
@@ -527,53 +540,26 @@ export default function LiveStageScoreViewer({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [stageNote, handleTapTempo, cueTools]);
+    }, [stageNote, songId, handleTapTempo, cueTools, canControl, sample]);
 
-    // Flash cue banner and play in-ear chime when a stage action cue arrives
-    useEffect(() => {
-        if (!latestCueMessage) return;
-
-        const cat = getCueCategory(latestCueMessage);
+    // 설정을 바꿀 때 이전 큐를 다시 기록하거나 재생하지 않고, 수신 시점의 설정만 읽습니다.
+    const playCue = useEffectEvent((message: string) => {
         if (audioCueEnabled) {
             try {
-                playStageCueSound(cat);
+                playStageCueSound(getCueCategory(message));
             } catch {}
         }
+    });
+    useEffect(() => {
+        if (!cueBanner) return;
+        playCue(cueBanner.message);
+        const timer = window.setTimeout(() => setCueBanner(null), cueBanner.sent ? 5000 : 3500);
+        return () => window.clearTimeout(timer);
+    }, [cueBanner]);
 
-        setRecentCues((prev) => [
-            {
-                id: `cue_${Date.now()}`,
-                message: latestCueMessage,
-                role: latestCueRole ?? '팀 신호',
-                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            },
-            ...prev.slice(0, 7),
-        ]);
-
-        const showTimer = window.setTimeout(() => {
-            setCueBanner({
-                message: latestCueMessage,
-                role: latestCueRole,
-                accent: latestCueAccent,
-            });
-        }, 0);
-
-        if (cueTimeoutRef.current) {
-            window.clearTimeout(cueTimeoutRef.current);
-        }
-
-        cueTimeoutRef.current = window.setTimeout(() => {
-            setCueBanner(null);
-            cueTimeoutRef.current = null;
-        }, 3500);
-
-        return () => {
-            window.clearTimeout(showTimer);
-            if (cueTimeoutRef.current) {
-                window.clearTimeout(cueTimeoutRef.current);
-            }
-        };
-    }, [latestCueMessage, latestCueRole, latestCueAccent, audioCueEnabled]);
+    useEffect(() => () => {
+        if (flashTimeoutRef.current) window.clearTimeout(flashTimeoutRef.current);
+    }, []);
 
     // Hand-drawn marks come from the shared memoized layer; song form markup draws on top with the pedal highlight.
     function renderMarks(marks: SheetMark[], pageObj: { width: number; height: number }, personal?: readonly SheetMark[]) {
@@ -656,7 +642,7 @@ export default function LiveStageScoreViewer({
                 {/* Left: Setlist Badge + Title + Key + Section */}
                 <div className="flex items-center gap-2.5 min-w-0">
                     {/* Setlist Quick Jump Drawer */}
-                    {songs && songs.length > 0 && onSelectSong && (
+                    {canControl && songs && songs.length > 0 && onSelectSong && (
                         <div className="relative shrink-0">
                             <button
                                 type="button"
@@ -1206,18 +1192,6 @@ export default function LiveStageScoreViewer({
                                             </button>
                                         )}
 
-                                        {/* Quick Sample Sheet Loader / Reset */}
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setShowSettingsPopover(false);
-                                                void loadSampleSheet();
-                                            }}
-                                            className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-brand/40 bg-brand/15 py-1.5 text-xs font-black text-brand hover:bg-brand/25 transition"
-                                        >
-                                            <Sparkles size={13} />
-                                            <span>샘플 악보 생성 / 리셋</span>
-                                        </button>
                                     </div>
                                 </div>
                             </>
@@ -1245,22 +1219,22 @@ export default function LiveStageScoreViewer({
             )}
 
             {/* Song Stage Note & Arrangement Tip Bar */}
-            {!isZenMode && (
+            {!isZenMode && canControl && !sample && (
                 <div className="mb-2 px-3 py-1.5 rounded-xl border border-foreground/10 bg-background/70 backdrop-blur-md flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className="shrink-0 flex items-center gap-1 font-bold text-brand text-[11px]">
                             <FileText size={13} />
-                            <span>곡 메모</span>
+                            <span>내 메모</span>
                         </span>
-                        {isEditingNote ? (
+                        {noteDraft ? (
                             <div className="flex items-center gap-1.5 flex-1 min-w-0">
                                 <input
                                     type="text"
-                                    value={noteDraft}
-                                    onChange={(e) => setNoteDraft(e.target.value)}
+                                    value={noteDraft.text}
+                                    onChange={(e) => setEditingNote({ songId, text: e.target.value })}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter') handleSaveNote();
-                                        if (e.key === 'Escape') setIsEditingNote(false);
+                                        if (e.key === 'Escape') setEditingNote(null);
                                     }}
                                     placeholder="예: 후렴 2회 반복 후 건반 솔로 4마디, 엔딩 페이드아웃..."
                                     className="flex-1 rounded-lg bg-background/60 border border-brand/40 px-2.5 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-brand"
@@ -1275,18 +1249,16 @@ export default function LiveStageScoreViewer({
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setIsEditingNote(false)}
+                                    onClick={() => setEditingNote(null)}
                                     className="tap-target px-2 py-1 rounded-lg bg-foreground/10 text-foreground/60 text-[11px] font-bold shrink-0 hover:bg-foreground/20 transition"
                                 >
                                     취소
                                 </button>
+                                {noteDraft.failed && <span role="alert">저장하지 못했어요. 기기 저장 권한을 확인해 주세요.</span>}
                             </div>
                         ) : (
                             <div
-                                onClick={() => {
-                                    setNoteDraft(stageNote);
-                                    setIsEditingNote(true);
-                                }}
+                                onClick={() => setEditingNote({ songId, text: stageNote })}
                                 className="truncate text-foreground/80 text-[11px] cursor-pointer hover:text-foreground transition flex-1"
                                 title="클릭하여 곡 진행 메모 수정 (단축키 M)"
                             >
@@ -1298,13 +1270,10 @@ export default function LiveStageScoreViewer({
                             </div>
                         )}
                     </div>
-                    {!isEditingNote && (
+                    {!noteDraft && (
                         <button
                             type="button"
-                            onClick={() => {
-                                setNoteDraft(stageNote);
-                                setIsEditingNote(true);
-                            }}
+                            onClick={() => setEditingNote({ songId, text: stageNote })}
                             className="tap-target px-2 py-0.5 rounded-lg border border-foreground/10 bg-foreground/5 hover:bg-foreground/10 text-[10px] font-bold text-foreground/60 shrink-0 transition"
                             title="곡 메모 수정 (M)"
                         >
@@ -1314,31 +1283,29 @@ export default function LiveStageScoreViewer({
                 </div>
             )}
 
+            {sample && (
+                <div className="mb-1 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-muted px-3 text-xs font-medium">
+                    <span>샘플 악보 · 이 기기에서만 미리보기</span>
+                    <button type="button" className="tap-target shrink-0 font-bold text-brand"
+                        onClick={() => setLoadedSheet(previous => previous === current ? { key: publishedKey, source: 'empty', sheet: null } : previous)}>
+                        미리보기 닫기
+                    </button>
+                </div>
+            )}
+            {/* 송폼은 악보와 별도 줄에 표시하고, 악보에 직접 넣은 송폼은 중복으로 그리지 않습니다. */}
+            {activePage && !activePage.marks.some(m => m.kind === 'songform') && !secondPage?.marks.some(m => m.kind === 'songform') && (
+                <LiveSongFormStrip
+                    sections={sections}
+                    currentIndex={currentSectionIndex}
+                    page={page}
+                    displayMode={songFormOverlayMode}
+                    canControl={canControl && !sample}
+                    onSelect={onSelectSection}
+                />
+            )}
+
             {/* Score Display Area with BPM Giant Bar & Pulse Overlay */}
             <div className="relative flex-1 min-h-0 overflow-hidden rounded-xl border border-foreground/10 bg-muted flex flex-col">
-                {/* Song Form Roadmap Overlay on Sheet Music — yields to a song form band burned into the page */}
-                {activePage && !activePage.marks.some((m) => m.kind === 'songform') && (
-                    <SongFormScoreOverlay
-                        teamId={teamId}
-                        songId={songId}
-                        page={page}
-                        totalPages={totalPages}
-                        currentSection={currentSection}
-                        displayMode={songFormOverlayMode}
-                        onDisplayModeChange={(m) => {
-                            setSongFormOverlayMode(m);
-                            try {
-                                window.localStorage.setItem('wt_score_songform_mode', m);
-                            } catch {}
-                        }}
-                        onSelectSection={(sec) => {
-                            onSelectSection?.(sec);
-                            triggerHaptic(20);
-                        }}
-                        isDarkInverted={isDarkInverted}
-                    />
-                )}
-
                 {/* Live Stage Beacon Banner (Spontaneous Form & Tempo Alert) */}
                 {cueBanner && (
                     <div
@@ -1485,7 +1452,7 @@ export default function LiveStageScoreViewer({
                         </div>
 
                         {/* Interactive Touch Navigation Zones (with tactile chevron feedback) */}
-                        {!stageLocked && (
+                        {canTurnPage && (
                             <>
                                 {/* Left Tap Zone: Previous Page / Previous Song */}
                                 <button
@@ -1557,7 +1524,7 @@ export default function LiveStageScoreViewer({
                         )}
 
                         {/* Return to Leader Floating Pill */}
-                        {!isFollowLeader && typeof leaderPage === 'number' && leaderPage > 0 && (leaderPage !== page || (leaderSongId && leaderSongId !== songId)) && (
+                        {!sample && canControl && !isFollowLeader && typeof leaderPage === 'number' && leaderPage > 0 && (leaderPage !== page || (leaderSongId && leaderSongId !== songId)) && (
                             <div className="absolute bottom-4 right-4 z-40">
                                 <button
                                     type="button"
@@ -1595,21 +1562,26 @@ export default function LiveStageScoreViewer({
                         <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-brand/30 bg-brand/10 text-brand mb-4 shadow-[0_0_30px_rgba(251,191,36,0.15)]">
                             <Music2 size={28} />
                         </div>
-                        <h4 className="text-base font-black text-foreground/95">
-                            {loaded ? '등록된 악보가 없습니다' : '악보를 불러오는 중…'}
+                        <h4 role="status" className="text-base font-black text-foreground/95">
+                            {!current ? '악보를 불러오는 중…' : sheetSource === 'preparing' ? '샘플 악보를 준비하는 중…' :
+                                sheetSource === 'failed' ? '악보를 열지 못했습니다' : sheet ? '이 페이지가 악보에 없습니다' : '등록된 악보가 없습니다'}
                         </h4>
-                        <p className="mt-1.5 text-xs text-foreground/50 max-w-sm leading-relaxed">
-                            콘티 작업 공간에서 악보 PDF나 이미지를 등록하거나, 지금 바로 무대 뷰어와 베지에 필기 엔진을 체험해볼 수 있는 샘플 찬양 악보를 생성할 수 있습니다.
-                        </p>
+                        {current && !sheet && sheetSource !== 'preparing' && (
+                            <p className="mt-1.5 text-xs text-muted-foreground max-w-sm leading-relaxed">
+                                샘플 악보는 이 화면에서만 열리고 팀에 공유되지 않습니다.
+                            </p>
+                        )}
                         <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                            <button
-                                type="button"
-                                onClick={() => void loadSampleSheet()}
-                                className="tap-target inline-flex items-center gap-2 rounded-xl border border-brand/50 bg-brand/20 px-4 py-2 text-xs font-black text-brand hover:bg-brand/30 transition shadow-lg active:scale-95"
-                            >
-                                <Sparkles size={14} className="text-brand" />
-                                <span>⚡ 체험용 샘플 악보 2장 생성</span>
-                            </button>
+                            {current && !sheet && sheetSource !== 'preparing' && (
+                                <button
+                                    type="button"
+                                    onClick={() => void loadSampleSheet()}
+                                    className="tap-target inline-flex items-center gap-2 rounded-xl border border-brand/50 bg-brand/20 px-4 py-2 text-xs font-black text-brand hover:bg-brand/30 transition"
+                                >
+                                    <Sparkles size={14} className="text-brand" />
+                                    <span>샘플 악보 미리보기</span>
+                                </button>
+                            )}
                             {onSwitchToBpmMode && (
                                 <button
                                     type="button"
@@ -2110,9 +2082,7 @@ export default function LiveStageScoreViewer({
                     </button>
 
                     <div className="hidden md:flex items-center gap-2 text-[11px] text-foreground/60">
-                        <span>
-                            {sheetSource === 'published' ? '팀 공유본' : '내 필기본'}
-                        </span>
+                        {sheet && <span>{sample ? '샘플 미리보기' : sheetSource === 'published' ? '팀 공유본' : '내 필기본'}</span>}
                         <span className="inline-flex items-center gap-1 rounded-full border border-foreground/10 bg-foreground/5 px-2 py-0.5 font-medium">
                             {stepper.sectionMode && stepper.available ? '🦶 페달로 섹션 이동' : '⌨️ 페달 넘김 가능'}
                         </span>
@@ -2275,7 +2245,7 @@ export default function LiveStageScoreViewer({
                                                     {cue.role ?? '팀 신호'}
                                                 </span>
                                                 <span className="text-[10px] text-foreground/40">
-                                                    {cue.time}
+                                                    {cueTime(cue.at)}
                                                 </span>
                                             </div>
                                             <p className="font-semibold text-foreground/95 mt-0.5 truncate">

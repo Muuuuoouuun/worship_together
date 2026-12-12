@@ -10,7 +10,7 @@ import { Avatar, TONE_BLOCK } from '@/components/conti/ui';
 import { worshipRoles } from '@/types/team';
 import { controllerText, keyText, sortMembers, type LivePosition } from './derive';
 import type { DeviceToggles } from './hooks';
-import { CUE_TARGET_LABEL, type LiveCueEntry, type LiveMember, type LiveScreenHandlers, type LiveScreenModel } from './model';
+import { canAckCue, CUE_TARGET_LABEL, type LiveCueEntry, type LiveMember, type LiveScreenHandlers, type LiveScreenModel } from './model';
 import { isFresh, relativeTime, useNow } from './time';
 
 /*
@@ -104,7 +104,7 @@ export function MoreBody({
                     <Avatar name={model.me.name} size="md" />
                     <div className="min-w-0 flex-1">
                         <p className="truncate text-[15px] font-semibold tracking-tight">
-                            {model.me.name} <span className="font-medium text-muted-foreground">· {worshipRoles[model.me.role]}</span>
+                            {model.me.name} <span className="font-medium text-muted-foreground">· 기본 역할 {worshipRoles[model.me.role]}</span>
                         </p>
                         <p className="mt-0.5 text-xs text-muted-foreground">
                             {CUE_TARGET_LABEL[model.me.group]} 큐와 전체 큐를 받아요 · {model.canControl ? '곡 · 섹션을 넘길 수 있어요' : who ? `${who}을 따라가요` : '진행하는 분을 따라가요'}
@@ -152,7 +152,7 @@ export function MoreBody({
 
             <section aria-label="최근 큐">
                 <h3 className="text-xs font-medium text-muted-foreground">최근 큐</h3>
-                <RecentCueList cues={model.cues} myName={model.me.name} />
+                <RecentCueList cues={model.cues} myName={model.me.name} onAck={handlers.ack} />
             </section>
 
             <div className="space-y-2.5 border-t border-border pt-5">
@@ -232,7 +232,7 @@ export function MemberList({ members, compact = false }: { members: LiveMember[]
         <ul className="mt-1 divide-y divide-border">
             {sortMembers(members).map((member) => (
                 <li key={member.userId} className={cn('flex items-center gap-3', compact ? 'py-2.5' : 'py-3')}>
-                    <span className={cn('shrink-0', !member.online && 'opacity-50')}>
+                    <span className="shrink-0" aria-hidden="true">
                         <Avatar name={member.name} size={compact ? 'sm' : 'md'} />
                     </span>
                     <div className="min-w-0 flex-1">
@@ -241,7 +241,7 @@ export function MemberList({ members, compact = false }: { members: LiveMember[]
                             {member.me ? <span className="shrink-0 text-xs font-medium text-muted-foreground">나</span> : null}
                             {member.controller ? <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-primary px-2 text-[11px] font-semibold text-primary-foreground">진행</span> : null}
                         </p>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">{member.roleLabel}</p>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">기본 역할 · {member.roleLabel}</p>
                     </div>
                     {member.online ? (
                         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -260,8 +260,8 @@ export function MemberList({ members, compact = false }: { members: LiveMember[]
     );
 }
 
-/** 최근 큐 (보내기는 엄지 자리의 빠른 큐가 맡고, 여기는 보기만) — 확인 현황은 받은 사람 수 기준 */
-export function RecentCueList({ cues, myName }: { cues: LiveCueEntry[]; myName: string }) {
+/** 받은 큐는 알림이 사라져도 이 예배가 끝나기 전까지 여기에서 확인할 수 있습니다. */
+export function RecentCueList({ cues, myName, onAck }: { cues: LiveCueEntry[]; myName: string; onAck: LiveScreenHandlers['ack'] }) {
     const now = useNow(30_000);
     if (cues.length === 0) return <p className="mt-2 text-sm text-muted-foreground">아직 주고받은 큐가 없어요</p>;
     return (
@@ -272,7 +272,7 @@ export function RecentCueList({ cues, myName }: { cues: LiveCueEntry[]; myName: 
                     <div className="min-w-0 flex-1">
                         <p className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate text-[15px] font-semibold tracking-tight">{cue.label}</span>
-                            {cue.forMe && !cue.ackedByMe ? <span role="img" aria-label="아직 확인 안 함" className="size-1.5 shrink-0 rounded-full bg-secondary" /> : null}
+                            {canAckCue(cue) ? <span role="img" aria-label="아직 확인 안 함" className="size-1.5 shrink-0 rounded-full bg-secondary" /> : null}
                         </p>
                         <p className="mt-0.5 truncate text-xs text-muted-foreground">
                             {cue.fromMe ? '내가 보냄' : cue.fromName} → {cue.targetLabel}
@@ -284,7 +284,15 @@ export function RecentCueList({ cues, myName }: { cues: LiveCueEntry[]; myName: 
                             ) : null}
                         </p>
                     </div>
-                    <span className={cn('shrink-0 text-xs', isFresh(cue.createdAt, now) && !cue.fromMe ? 'font-medium text-secondary' : 'text-muted-foreground')}>{relativeTime(cue.createdAt, now)}</span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                        {canAckCue(cue) ? (
+                            <button type="button" className={cn(buttonVariants({ size: 'sm' }), 'h-11 min-w-14')}
+                                aria-label={`${cue.fromName}님이 보낸 ${cue.label} 큐 확인`} onClick={() => onAck(cue.id)}>
+                                확인
+                            </button>
+                        ) : cue.ackedByMe ? <span className="text-xs font-semibold text-brand">확인함</span> : null}
+                        <span className={cn('text-xs', isFresh(cue.createdAt, now) && !cue.fromMe ? 'font-medium text-secondary' : 'text-muted-foreground')}>{relativeTime(cue.createdAt, now)}</span>
+                    </div>
                 </li>
             ))}
         </ul>

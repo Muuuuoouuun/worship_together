@@ -463,6 +463,7 @@ export class LiveRepository {
 
     ack(sessionId: string, user: TeamIdentity, entryId: unknown): void {
         const row = this.row(sessionId);
+        this.requireOpen(row);
         const member = this.memberOf(row.team_id, user.id);
         const cue = typeof entryId === 'string' ? this.db.prepare('SELECT * FROM live_cues WHERE id = ? AND session_id = ?').get(entryId, sessionId) as CueRow | undefined : undefined;
         if (!cue) throw new Error('큐를 찾지 못했습니다.');

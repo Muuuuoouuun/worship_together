@@ -23,6 +23,7 @@ export default async function LiveStartPage({ searchParams }: { searchParams: Pr
     if (!viewer.team || !viewer.member) redirect('/welcome?step=team');
     return (
         <LiveStart
+            userId={viewer.user.id}
             teamId={viewer.team.id}
             teamName={viewer.team.name}
             teamIds={viewer.teams.map((item) => item.id)}

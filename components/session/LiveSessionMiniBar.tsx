@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Music2, Radio, Users, X } from 'lucide-react';
-import { readPrototypeLibrary, LIBRARY_CHANGED_EVENT } from '@/lib/libraryPrototypeStorage';
+import { libraryStorageKey, readPrototypeLibrary, LIBRARY_CHANGED_EVENT } from '@/lib/libraryPrototypeStorage';
 import { getTeamSnapshot, parseTeamSnapshot, TEAM_STORAGE_EVENT, TEAM_STORAGE_KEY } from '@/lib/teamPrototype';
 import { DEMO_SESSION_ID, DEMO_TEAM_ID } from '@/lib/constants';
 import { liveHref, useTeamConnection } from '@/components/app/TeamConnection';
@@ -89,7 +89,8 @@ export default function LiveSessionMiniBar() {
         };
         // 다른 탭이 악보·무대 설정 같은 관련 없는 키를 바꿀 때는 다시 읽지 않습니다.
         const onStorage = (event: StorageEvent) => {
-            if (event.key === null || event.key === TEAM_STORAGE_KEY || event.key.startsWith(LIBRARY_KEY_PREFIX)) refresh();
+            if (event.key === null || event.key === TEAM_STORAGE_KEY || event.key.startsWith(LIBRARY_KEY_PREFIX) ||
+                (onlineTeamId && event.key === libraryStorageKey(onlineTeamId))) refresh();
         };
 
         queueMicrotask(refresh);
