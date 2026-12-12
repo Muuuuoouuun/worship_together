@@ -114,6 +114,21 @@
     scroll-behavior: smooth;
   }
 
+  /* 키보드로 이동한 입력란과 버튼을 앱 상단 헤더와 하단 내비 위에 보여 줍니다. */
+  @media (width < 64rem) {
+    html:has(#main-content) {
+      scroll-padding-block: calc(4rem + env(safe-area-inset-top)) calc(4.75rem + env(safe-area-inset-bottom));
+    }
+
+    html:has([data-upcoming-service], [data-live-service]) {
+      scroll-padding-bottom: calc(9rem + env(safe-area-inset-bottom));
+    }
+
+    #main-content:has(:is(input, textarea, select, [contenteditable="true"]):focus) ~ [data-upcoming-service] {
+      display: none;
+    }
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
     min-height: 100dvh;

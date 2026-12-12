@@ -67,10 +67,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
         <TeamConnection key={connection?.userId ?? 'guest'} value={connection}>
         <a href="#main-content" className="sr-only fixed left-4 top-4 z-[100] rounded-xl bg-primary px-4 py-3 text-primary-foreground focus:not-sr-only">본문으로 건너뛰기</a>
         <div className="flex min-h-screen bg-background text-foreground [--app-header-h:calc(env(safe-area-inset-top)+3.5rem)] lg:[--app-header-h:0px]">
-            <Suspense fallback={null}>
-                <PlanningInbox />
-            </Suspense>
-
             {/* 데스크톱 사이드바 */}
             <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-border/70 bg-card lg:flex">
                 <div className="space-y-3 px-4 pb-4 pt-[max(1.5rem,env(safe-area-inset-top))]">
@@ -91,15 +87,20 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
             <div className="flex min-w-0 flex-1 flex-col lg:ml-64">
                 {/* 모바일 상단 헤더 */}
-                <header className="sticky top-0 z-30 border-b border-border/70 bg-card/90 pt-[env(safe-area-inset-top)] backdrop-blur-md lg:hidden">
-                    <div className="safe-area-x flex h-14 items-center justify-between gap-2">
-                        {connection ? (
-                            <div className="-ml-2 flex min-w-0 items-center">
-                                <HomeMark />
-                                {switcher('compact')}
-                            </div>
-                        ) : <Brand compact />}
-                        <div className="flex shrink-0 items-center gap-2">
+                <header className="sticky top-0 z-30 border-b border-border/70 bg-card/90 pt-[env(safe-area-inset-top)] backdrop-blur-md lg:contents">
+                    <div className="safe-area-x flex h-14 items-center gap-1 sm:gap-2 lg:contents">
+                        <div className="mr-auto flex min-w-0 items-center lg:hidden">
+                            {connection ? (
+                                <div className="-ml-2 flex min-w-0 items-center">
+                                    <HomeMark />
+                                    {switcher('compact')}
+                                </div>
+                            ) : <Brand compact />}
+                        </div>
+                        <Suspense fallback={null}>
+                            <PlanningInbox />
+                        </Suspense>
+                        <div className="flex shrink-0 items-center gap-1 sm:gap-2 lg:hidden">
                             <ThemeToggle />
                             <Suspense fallback={<div className="size-10 animate-pulse rounded-full bg-muted" />}>
                                 <AccountMenu />
@@ -110,7 +111,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
                 {/* 본문: 모든 화면이 같은 폭·여백을 씁니다 */}
                 {/* 서비스 워커는 로그인 정보가 없는 화면만 오프라인용으로 보관합니다. */}
-                <main id="main-content" data-wt-offline={viewer ? undefined : 'guest'} tabIndex={-1} className="w-full flex-1 px-4 pb-32 pt-5 outline-none sm:px-6 sm:pb-36 sm:pt-6 lg:px-10 lg:pb-24 lg:pt-10">
+                <main id="main-content" data-wt-offline={viewer ? undefined : 'guest'} tabIndex={-1} className="w-full flex-1 px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 outline-none sm:px-6 sm:pt-6 lg:px-10 lg:pb-24 lg:pt-10">
                     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">{children}</div>
                 </main>
 

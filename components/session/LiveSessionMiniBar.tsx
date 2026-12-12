@@ -118,6 +118,7 @@ export default function LiveSessionMiniBar() {
         return (
             <aside
                 aria-label="진행 중인 예배"
+                data-live-service=""
                 className="fixed z-40 animate-in fade-in slide-in-from-bottom-3 duration-200 bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] inset-x-3 sm:inset-x-6 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:w-[28rem]"
             >
                 <div className="flex items-center gap-3 rounded-3xl bg-brand p-2.5 text-brand-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-none">
@@ -147,6 +148,8 @@ export default function LiveSessionMiniBar() {
         );
     }
 
+    // 나눔·케어 등에서는 글쓰기를 가리지 않습니다. 진행 중인 예배는 위에서 계속 안내합니다.
+    if (!pathname?.startsWith('/dashboard/')) return null;
     const { teamId, teamName, setlistId, title, songCount, isToday } = state;
     // 온라인 팀에 아직 콘티가 없으면 시작할 예배가 없으므로 바를 두지 않습니다 (빈 자리를 예시 제목으로 채우지 않음).
     if (connection && !setlistId) return null;
@@ -159,6 +162,7 @@ export default function LiveSessionMiniBar() {
     return (
         <aside
             aria-label="라이브 예배 빠른 실행 바"
+            data-upcoming-service=""
             className="fixed z-40 animate-in fade-in slide-in-from-bottom-3 duration-200 bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] inset-x-3 sm:inset-x-6 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:w-[28rem]"
         >
             <div className="flex items-center gap-3 rounded-3xl border border-border bg-card p-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.06)] dark:shadow-none">
