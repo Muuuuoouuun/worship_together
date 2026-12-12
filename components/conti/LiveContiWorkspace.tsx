@@ -20,15 +20,7 @@ export default function LiveContiWorkspace(props: Props) {
         <div className="flex flex-col gap-5">
             <PageHeader
                 title="콘티·악보"
-                description={
-                    <>
-                        {source.kind === 'server' ? '서버에 저장된 콘티' : '곡 보관함에 저장된 콘티'}를 이번 주 순서·송폼·특이사항과 함께 봐요
-                        {/* 손가락 면(44px)은 위쪽 설명 글줄 쪽으로 넓혀, 바로 아래 '보는 사람' 선택 상자의 면과 겹치지 않게 합니다. */}
-                        <Link href="/dashboard/songs/deadline" className="ml-1.5 inline-flex items-center align-middle text-xs font-semibold text-brand underline-offset-2 hover:underline max-lg:relative max-lg:after:absolute max-lg:after:inset-x-0 max-lg:after:-top-[22px] max-lg:after:-bottom-1.5">
-                            마감 알림 목업 →
-                        </Link>
-                    </>
-                }
+                description={source.kind === 'server' ? '팀 콘티의 마감과 이번 주 곡 순서·송폼·특이사항을 확인하세요.' : '곡 보관함에 저장된 콘티와 이번 주 곡 순서·송폼·특이사항을 확인하세요.'}
                 actions={
                     <>
                     {source.teams.length > 1 && (

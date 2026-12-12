@@ -5,7 +5,7 @@ import { TeamEvents } from './teamEvents';
 import { TeamDocs } from './teamDocs';
 import { LiveRepository } from './liveRepository';
 import { AppLoginCodes } from './appLoginCodes';
-import { contiSaveHook, deliverNotices, type NoticePush } from './notices';
+import { contiSaveHook, deliverNotices, sweepDeadlines, type NoticePush } from './notices';
 import { PushStore, pushConfigFromEnv } from './push';
 import webpush from 'web-push';
 import { liveHref, noticeHref } from '@/lib/noticeLinks';
@@ -17,8 +17,8 @@ import { getCurrentUser } from '@/lib/auth';
  * 저장소 코드가 바뀌면 올립니다 — 개발 서버가 예전 객체를 계속 쓰지 않게.
  * (Next 는 라우트 핸들러와 서버 컴포넌트에서 이 모듈을 따로 읽으므로, 모듈마다 다른 표식이 아니라 같은 숫자여야 같은 객체를 나눠 씁니다.)
  */
-const STORE_VERSION = 7;
-type Stores = { teams: TeamRepository; events: TeamEvents; docs: TeamDocs; live: LiveRepository; push: PushStore; appLogin: AppLoginCodes; sweeper: ReturnType<typeof setInterval> };
+const STORE_VERSION = 8;
+type Stores = { teams: TeamRepository; events: TeamEvents; docs: TeamDocs; live: LiveRepository; push: PushStore; appLogin: AppLoginCodes; sweeper: ReturnType<typeof setInterval>; deadlineSweeper: ReturnType<typeof setInterval> };
 const globalStores = globalThis as unknown as { worshipStores?: Stores; worshipStoresVersion?: number; worshipTeamRepository?: TeamRepository };
 
 /** 한 서버 프로세스가 같은 SQLite 파일을 한 번만 엽니다 (개발 중 새로고침에도 유지). */
@@ -26,6 +26,7 @@ function stores(): Stores {
     if (!globalStores.worshipStores || globalStores.worshipStoresVersion !== STORE_VERSION) {
         if (globalStores.worshipStores) {
             clearInterval(globalStores.worshipStores.sweeper);
+            clearInterval(globalStores.worshipStores.deadlineSweeper);
             globalStores.worshipStores.teams.close();
         }
         globalStores.worshipTeamRepository?.close();
@@ -47,7 +48,12 @@ function stores(): Stores {
         const sweeper = setInterval(() => { try { live.sweep(); } catch (error) { console.error('[live] sweep', error); } }, 15_000);
         sweeper.unref?.();
         const appLogin = new AppLoginCodes(teams.database);
-        globalStores.worshipStores = { teams, events, docs, live, push, appLogin, sweeper };
+        // 콘티 마감 예약 알림 (하루 전 · 3시간 전 · 마감 지남 · 관리자) 과 밤에 미뤄 둔 알림을 1분마다 확인합니다.
+        const deadlineSweeper = setInterval(() => {
+            try { sweepDeadlines(teams, docs, events, () => noticePush); } catch (error) { console.error('[deadline] sweep', error); }
+        }, 60_000);
+        deadlineSweeper.unref?.();
+        globalStores.worshipStores = { teams, events, docs, live, push, appLogin, sweeper, deadlineSweeper };
         globalStores.worshipStoresVersion = STORE_VERSION;
     }
     return globalStores.worshipStores;
