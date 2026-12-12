@@ -29,6 +29,7 @@ Windows PowerShell에서 추가 옵션을 전달할 때는 `npm.cmd run phone:in
 - 에뮬레이터 전용 빌드는 `build/android/worship-emulator-debug.apk`입니다. `adb -s emulator-5554 install -r build/android/worship-emulator-debug.apk`처럼 직접 설치합니다. USB 빌드와 앱 ID가 같아 하나만 설치할 수 있습니다.
 - `npm run phone:check`는 서버와 기기 및 포트 상태만 확인합니다. USB를 다시 연결한 경우에는 `npm run phone:connect`로 포트를 연결하고 앱에서 **다시 연결**을 누릅니다. 연결이 끊겼거나 서버에서 5xx 오류가 나면 같은 서버의 화면만 다시 엽니다. 배치 저장 같은 요청은 다시 보내지 않습니다.
 - PC 서버를 끄거나 USB를 분리하면 새 팀 자료를 받아올 수 없습니다. USB 테스트에 공유기 포트 열기나 PC 방화벽 변경은 필요하지 않습니다.
+- 공용 기기에서는 연결된 상태에서 로그아웃하고 완료 메시지를 확인하세요. PC 로컬 서버가 해당 세션을 종료하고 Android 앱은 로그인·로그아웃 후 새 화면을 열 때 쿠키를 저장합니다. 다른 기기의 같은 계정은 계속 사용할 수 있습니다.
 - APK는 빌드한 PC 또는 CI 작업의 디버그 키로 서명됩니다. 서명자가 다르면 기존 설치를 바로 업데이트할 수 없습니다. 앱 삭제 시 기기의 개인 악보와 필기가 사라지므로 먼저 내보내세요.
 
 ### 자동 검사

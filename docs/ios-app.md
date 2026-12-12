@@ -5,7 +5,8 @@ Capacitor 8 iOS 셸(`ios/`)은 Android 셸과 같이 `CAPACITOR_SERVER_URL`의 N
 | 파일 | 역할 |
 | --- | --- |
 | `ios/App/App.xcodeproj` | Xcode 프로젝트. CocoaPods 없이 Swift Package Manager(SPM)를 씁니다(Capacitor 8 기본값). |
-| `ios/App/CapApp-SPM/Package.swift` | `npx cap sync ios`가 다시 씁니다. 손으로 고치지 않습니다. 플러그인(`@capacitor/app`, `@capacitor/browser`)은 `node_modules`를 가리키므로 `npm ci` 뒤에 빌드합니다. |
+| `ios/App/CapApp-SPM/Package.swift` | `npx cap sync ios`가 다시 씁니다. 플러그인(`@capacitor/app`, `@capacitor/browser`)은 `node_modules`를 가리키므로 의존성을 설치한 뒤 빌드합니다. |
+| `ios/App/App/Assets.xcassets` | [브랜드 심벌](brand.md)로 만든 불투명 앱 아이콘(1024 × 1024)과 시작 화면(2732 × 2732)이 들어 있습니다. |
 | `ios/App/App/Info.plist` | 표시 이름, 개발 지역 `ko`, 암호화 신고, ATS, 회전 방향 |
 | `ios/App/App/App.entitlements` | 유니버설 링크 `applinks:$(APP_LINK_HOST)` |
 | `.github/workflows/ios-build.yml` | macOS에서 서명 없이 시뮬레이터 빌드 · 실행 · 스크린샷 |
@@ -17,7 +18,8 @@ Capacitor 8 iOS 셸(`ios/`)은 Android 셸과 같이 `CAPACITOR_SERVER_URL`의 N
 macOS와 Xcode 26 이상이 필요합니다(Capacitor 8 요구 사항). 최소 iOS는 15.0입니다.
 
 ```bash
-npm ci
+npm ci --ignore-scripts
+node scripts/brand-assets.mjs --check
 CAPACITOR_SERVER_URL=https://worship.example.org npm run mobile:sync:ios
 npm run mobile:open:ios   # Xcode: Signing & Capabilities 에서 Team 을 고른 뒤 실행
 ```
@@ -120,11 +122,11 @@ iOS에서 다른 점은 다음과 같습니다.
 | 실행 | 날짜 | 결과 |
 | --- | --- | --- |
 | [iOS build #1](https://github.com/Muuuuoouuun/worship_together/actions/runs/42635872758) | 2026-11-09 | 전 단계 통과. Xcode 26 확인, SPM resolve, 서명 없는 시뮬레이터 빌드 약 50초, 시뮬레이터 설치 · 실행, 30초 뒤 스크린샷에서 오늘 화면 렌더 확인 |
-
 | #2 | 2026-11-09 | 다음 푸시로 취소 (동시 실행 방지 동작 확인) |
 | #3 | 2026-11-09 | 빌드 통과(Browser 플러그인 포함), 첫 부팅 직후 `simctl install` 이 5분 넘게 멈춤 → 명령별 감시 · 재시도 추가 |
 | #4 | 2026-11-09 | 설치 통과, 일반 `simctl launch` 가 두 번 멈춤 → 대조군 · 콘솔 캡처 · 크래시 로그 수집 추가 |
 | #5 | 2026-11-09 | 앱 · 대조군 모두 정상 실행. 콘솔을 프로세스 확인보다 먼저 끊어 앱이 함께 종료된 워크플로 순서 오류, 앱 콘솔에 연결 코드 ChunkLoadError |
 | [#6](https://github.com/Muuuuoouuun/worship_together/actions/runs/42650997072) | 2026-11-09 | 전 단계 통과. 연결 코드 동적 로딩 재시도 반영, 앱 콘솔에 오류 없음, 60초 화면 정상(헤더가 상태바 아래) |
+| [#7](https://github.com/Muuuuoouuun/worship_together/actions/runs/48992501560) | 2026-12-13 (한국 시간) | Capacitor 8.7.1로 시뮬레이터 빌드와 실행을 통과했습니다. 실행 60초 후 새 로고, 한국어 오늘 화면과 하단 메뉴를 확인했습니다. |
 
-남은 일: 브랜드 앱 아이콘(1024px, 불투명) · 스플래시 교체, 서명 · TestFlight, 실제 도메인의 유니버설 링크 검증, 셸 푸시(APNs).
+앱 서명과 TestFlight 배포, 실제 도메인의 유니버설 링크는 아직 검증하지 않았습니다. 앱 셸 전용 푸시(APNs)는 아직 지원하지 않습니다.
