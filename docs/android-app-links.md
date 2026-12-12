@@ -1,6 +1,41 @@
 # Android 앱 셸: 뒤로가기 · 앱 링크 · OAuth 로그인
 
-Capacitor 8 Android 셸(`android/`)은 `CAPACITOR_SERVER_URL`의 Next.js 서버를 WebView로 불러옵니다. 이 문서는 셸에서만 동작하는 세 가지를 다룹니다.
+Capacitor 8 Android 앱(`android/`)은 `CAPACITOR_SERVER_URL`의 Next.js 서버를 WebView로 불러옵니다. 서버에 접속하려면 아래 세 방법 중 하나를 사용합니다.
+
+| 사용 환경 | 앱을 동기화할 때 설정할 주소 | 연결 방법 |
+| --- | --- | --- |
+| PC와 USB로 연결한 테스트 기기 또는 에뮬레이터 | `http://localhost:4000` | `npm run phone:build`로 만들고 PC의 4000번 포트를 `adb reverse`로 연결합니다. |
+| Android 에뮬레이터에서 화면만 미리 보기 | `http://10.0.2.2:4000` | `npm run phone:build -- --emulator`로 만듭니다. PC와 같은 주소가 필요한 계정 테스트는 위의 USB 빌드를 씁니다. |
+| 상시 운영 | 서비스의 HTTPS 주소 | 팀원이 사용할 수 있는 서버로 동기화해 빌드합니다. |
+
+### PC 서버로 USB 테스트
+
+CI는 Node.js 24와 JDK 21을 사용합니다. PC에도 Node.js와 JDK, Android SDK의 Platform 36, Build Tools 35.0.0, Platform Tools를 설치합니다. Windows의 기본 SDK 위치는 `%LOCALAPPDATA%\Android\Sdk`입니다. SDK를 다른 곳에 설치했다면 `ANDROID_HOME`을 지정합니다. 테스트 기기에서 USB 디버깅을 켜고 데이터 케이블로 이 PC에 연결한 뒤 디버깅 요청을 허용합니다.
+
+처음에는 저장소에서 아래 명령으로 웹 앱과 APK를 빌드하고 PC 서버를 켭니다.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+npm run phone:build
+npm run start:local
+```
+
+PC 서버가 켜진 상태에서 새 터미널을 열어 `npm run phone:install`을 실행합니다. PC 서버와 기기를 확인하고 포트를 연결한 뒤 APK를 설치하고 엽니다. 여러 기기가 연결돼 있거나 에뮬레이터를 사용한다면 `adb devices`에서 일련번호를 확인하고 `npm run phone:install -- --serial emulator-5554`처럼 지정합니다.
+
+Windows PowerShell에서 추가 옵션을 전달할 때는 `npm.cmd run phone:install -- --serial emulator-5554`처럼 `npm.cmd`를 사용합니다. 일부 PowerShell 환경에서는 `npm` 실행 시 `--` 구분자가 사라질 수 있습니다. 연결한 휴대폰이 한 대라면 옵션 없이 `npm run phone:install`만 입력하세요.
+
+- `phone:build`는 지정된 테스트 주소로 `npm run mobile:sync`를 실행한 뒤 Gradle로 APK를 만듭니다. 기존 환경의 `CAPACITOR_SERVER_URL`은 이 명령에 반영하지 않습니다. 서명과 패키지, 서버, 플러그인을 확인한 결과물은 `build/android/worship-usb-debug.apk`와 같은 이름의 `.json` 파일입니다. JSON에는 SHA-256과 버전, 서버 주소가 담깁니다. CI에서 내려받은 두 파일도 이 폴더에 둡니다.
+- 에뮬레이터 전용 빌드는 `build/android/worship-emulator-debug.apk`입니다. `adb -s emulator-5554 install -r build/android/worship-emulator-debug.apk`처럼 직접 설치합니다. USB 빌드와 앱 ID가 같아 하나만 설치할 수 있습니다.
+- `npm run phone:check`는 서버와 기기 및 포트 상태만 확인합니다. USB를 다시 연결한 경우에는 `npm run phone:connect`로 포트를 연결하고 앱에서 **다시 연결**을 누릅니다. 연결이 끊겼거나 서버에서 5xx 오류가 나면 같은 서버의 화면만 다시 엽니다. 배치 저장 같은 요청은 다시 보내지 않습니다.
+- PC 서버를 끄거나 USB를 분리하면 새 팀 자료를 받아올 수 없습니다. USB 테스트에 공유기 포트 열기나 PC 방화벽 변경은 필요하지 않습니다.
+- APK는 빌드한 PC 또는 CI 작업의 디버그 키로 서명됩니다. 서명자가 다르면 기존 설치를 바로 업데이트할 수 없습니다. 앱 삭제 시 기기의 개인 악보와 필기가 사라지므로 먼저 내보내세요.
+
+### 자동 검사
+
+`npm run phone:build -- --checks`는 디버그 APK와 기기 테스트용 APK를 빌드하고 앱 단위 테스트와 Android Lint를 실행합니다. `Android build` 워크플로는 PR 또는 수동 실행 때 이 명령을 실행한 뒤 API 36 에뮬레이터에 두 APK를 설치해 앱 실행 경로와 App Links 필터, 서버 설정을 검사합니다. 이어서 USB 연결이 없는 상태에서 앱을 열고 포트를 연결합니다. **다시 연결**을 눌러 홈 화면으로 돌아오는지, 더보기 창을 열고 뒤로가기 키를 눌렀을 때 창만 닫히는지 확인합니다. 결과물은 `worship-usb-debug`와 `android-checks`입니다.
+
+### 앱 기능
 
 - 뒤로가기 키 처리
 - 초대 · 세션 · 라이브 · 대시보드 링크를 앱에서 여는 Android App Links
@@ -110,9 +145,7 @@ adb shell am start -a android.intent.action.VIEW -d "https://worship-together.ex
 
 검증되지 않은 호스트는 설정 → 앱 → Worship Together → 기본으로 열기 → 링크 추가에서 사용자가 직접 켤 수도 있습니다(`adb shell pm set-app-links-user-selection --user cur --package com.worshiptogether.app true <host>`).
 
-**미확인:**
-- 실제 기기에서의 뒤로가기 · 링크 동작은 아직 확인하지 않았습니다. 에뮬레이터 없이 빌드와 병합된 매니페스트만 확인했습니다.
-- 카카오톡 인앱 브라우저에서 연 초대 링크가 App Links로 앱에 넘어오는지도 확인하지 않았습니다.
+API 36 에뮬레이터에서 더보기 창 닫기, 시작 화면에서 뒤로가기 두 번으로 종료, 앱 링크 필터를 확인했습니다. 실제 기기에서의 뒤로가기, 운영 도메인의 앱 링크 검증과 카카오톡 인앱 브라우저에서의 초대 링크 이동은 따로 확인해야 합니다.
 
 ## OAuth in the Android shell
 

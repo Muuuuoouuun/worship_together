@@ -1,7 +1,8 @@
 import NextAuth from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { authOptions } from "@/lib/auth";
-import { DEV_PROVIDER_ID, getAuthConfiguration } from "@/lib/authConfig";
+import { acceptsAuthHost, DEV_PROVIDER_ID, getAuthConfiguration } from "@/lib/authConfig";
+import { LOCAL_PROVIDER_ID } from "@/lib/authIds";
 import { safeLocalCallbackUrl } from "@/lib/authRedirect";
 
 export const runtime = "nodejs";
@@ -16,7 +17,13 @@ async function handler(request: NextRequest, context: Context) {
   const [action, provider] = nextauth;
   const config = getAuthConfiguration();
   const devProvider = config.devLogin && provider === DEV_PROVIDER_ID;
-  const unavailableProvider = (action === "signin" || action === "callback") && provider && !devProvider &&
+  const localProvider = config.localAccounts && provider === LOCAL_PROVIDER_ID;
+  if (!acceptsAuthHost(request.headers.get("host"), config) ||
+    (localProvider && (action === "callback" || action === "signin") &&
+      (request.method !== "POST" || request.headers.get("origin") !== config.origin))) {
+    return NextResponse.json({ error: "InvalidOrigin" }, { status: 403, headers: noStore });
+  }
+  const unavailableProvider = (action === "signin" || action === "callback") && provider && !devProvider && !localProvider &&
     !config.providers.some((item) => item.id === provider && item.enabled);
 
   if (!config.ready || unavailableProvider) {

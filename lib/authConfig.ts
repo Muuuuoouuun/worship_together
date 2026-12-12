@@ -4,35 +4,43 @@ import GoogleProvider from "next-auth/providers/google";
 import NaverProvider from "next-auth/providers/naver";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { safeLocalCallbackUrl } from "./authRedirect";
-import { DEV_PROVIDER_ID } from "./authIds";
+import { DEV_PROVIDER_ID, LOCAL_PROVIDER_ID } from "./authIds";
 
 export { DEV_PROVIDER_ID };
 export type AuthProviderId = "google" | "naver";
 type AuthEnvironment = Partial<Record<
-  "NEXTAUTH_SECRET" | "NEXTAUTH_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "NAVER_CLIENT_ID" | "NAVER_CLIENT_SECRET" | "NODE_ENV" | "DEV_LOGIN", string
+  "NEXTAUTH_SECRET" | "NEXTAUTH_URL" | "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "NAVER_CLIENT_ID" | "NAVER_CLIENT_SECRET" | "NODE_ENV" | "DEV_LOGIN" | "LOCAL_ACCOUNTS", string
 >>;
 
 export function getAuthConfiguration(env: AuthEnvironment = process.env) {
   let origin: string | null = null;
+  let loopback = false;
   try {
     const url = new URL(env.NEXTAUTH_URL ?? "");
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     if (!url.username && !url.password && url.pathname === "/" && !url.search && !url.hash &&
-      (url.protocol === "https:" || (url.protocol === "http:" && local && env.NODE_ENV !== "production"))) {
+      (url.protocol === "https:" || (url.protocol === "http:" && loopback && (env.NODE_ENV !== "production" || env.LOCAL_ACCOUNTS === "1")))) {
       origin = url.origin;
     }
   } catch { /* An absent or invalid public URL disables OAuth. */ }
   const ready = Boolean(origin && env.NEXTAUTH_SECRET?.trim());
+  const oauth = ready && (env.NODE_ENV !== "production" || origin?.startsWith("https:"));
   return {
     ready,
     origin,
+    localAccounts: ready && loopback && env.LOCAL_ACCOUNTS === "1",
     /** DEV_LOGIN=1 이고 운영(production)이 아닐 때만 */
     devLogin: ready && env.DEV_LOGIN === "1" && env.NODE_ENV !== "production",
     providers: ([
-      { id: "google", name: "Google", enabled: ready && Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim()) },
-      { id: "naver", name: "네이버", enabled: ready && Boolean(env.NAVER_CLIENT_ID?.trim() && env.NAVER_CLIENT_SECRET?.trim()) },
+      { id: "google", name: "Google", enabled: Boolean(oauth && env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim()) },
+      { id: "naver", name: "네이버", enabled: Boolean(oauth && env.NAVER_CLIENT_ID?.trim() && env.NAVER_CLIENT_SECRET?.trim()) },
     ] satisfies { id: AuthProviderId; name: string; enabled: boolean }[]),
   };
+}
+
+// 쿠키는 포트로 격리되지 않습니다. 다른 로컬 프로필 주소에서 읽거나 갱신하지 않습니다.
+export function acceptsAuthHost(host: string | null, config = getAuthConfiguration()): boolean {
+  return !config.localAccounts || Boolean(config.origin && host === new URL(config.origin).host);
 }
 
 /** NextAuth 세션(JWT) 수명. 앱 셸 로그인 교환(app/api/auth/app-exchange)이 같은 값으로 쿠키를 만듭니다. */
@@ -52,7 +60,7 @@ export function sessionTokenClaims(user: SessionIdentity) {
 
 /** Stable identity contract for team ownership. Email is deliberately excluded. */
 export function providerUserId(provider: string, providerAccountId: string): string {
-  if (![...["google", "naver"], DEV_PROVIDER_ID].includes(provider) || !providerAccountId?.trim()) throw new Error("Invalid OAuth account");
+  if (!["google", "naver", DEV_PROVIDER_ID, LOCAL_PROVIDER_ID].includes(provider) || !providerAccountId?.trim()) throw new Error("Invalid OAuth account");
   return createHash("sha256").update(`${provider}:${providerAccountId}`, "utf8").digest("hex");
 }
 
@@ -60,6 +68,7 @@ export function createAuthOptions(env: AuthEnvironment = process.env): NextAuthO
   const config = getAuthConfiguration(env);
   const enabled = new Set<string>(config.providers.filter((provider) => provider.enabled).map((provider) => provider.id));
   if (config.devLogin) enabled.add(DEV_PROVIDER_ID);
+  if (config.localAccounts) enabled.add(LOCAL_PROVIDER_ID);
   return {
     secret: env.NEXTAUTH_SECRET,
     session: { strategy: "jwt", maxAge: SESSION_MAX_AGE },
@@ -71,6 +80,21 @@ export function createAuthOptions(env: AuthEnvironment = process.env): NextAuthO
       ...(enabled.has("naver") ? [NaverProvider({
         clientId: env.NAVER_CLIENT_ID!, clientSecret: env.NAVER_CLIENT_SECRET!,
         allowDangerousEmailAccountLinking: false,
+      })] : []),
+      ...(config.localAccounts ? [CredentialsProvider({
+        id: LOCAL_PROVIDER_ID,
+        name: "이 PC의 계정",
+        credentials: {
+          intent: { type: "hidden" }, username: { label: "아이디", type: "text" },
+          password: { label: "비밀번호", type: "password" }, name: { label: "이름", type: "text" },
+        },
+        async authorize(credentials) {
+          if (!credentials) return null;
+          const [{ getTeamRepository }, { localAccounts }] = await Promise.all([
+            import("./server/teams"), import("./server/localAccounts"),
+          ]);
+          return localAccounts(getTeamRepository().database).authorize(credentials);
+        },
       })] : []),
       ...(config.devLogin ? [CredentialsProvider({
         id: DEV_PROVIDER_ID,

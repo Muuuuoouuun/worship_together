@@ -10,7 +10,7 @@ const directory = mkdtempSync(join(tmpdir(), 'worship-e2e-'));
 const child = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '-p', '4100', '--hostname', '127.0.0.1'], {
     stdio: 'inherit',
     env: {
-        ...process.env, NODE_ENV: 'development', DEV_LOGIN: '1',
+        ...process.env, NODE_ENV: 'development', DEV_LOGIN: '1', LOCAL_ACCOUNTS: '0',
         NEXTAUTH_URL: 'http://localhost:4100', NEXTAUTH_SECRET: randomBytes(32).toString('hex'),
         TEAM_DATABASE_PATH: join(directory, 'teams.sqlite'), NEXT_DIST_DIR: '.next-e2e',
         GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', NAVER_CLIENT_ID: '', NAVER_CLIENT_SECRET: '',

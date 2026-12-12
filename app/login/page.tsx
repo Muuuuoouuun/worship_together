@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { cookies } from "next/headers";
-import { getCurrentUser } from "@/lib/auth";
-import { getAuthConfiguration } from "@/lib/authConfig";
+import { cookies, headers } from "next/headers";
+import { getViewer } from "@/lib/server/viewer";
+import { acceptsAuthHost, getAuthConfiguration } from "@/lib/authConfig";
 import { safeLocalCallbackUrl } from "@/lib/authRedirect";
 import LoginButtons from "@/components/auth/LoginButtons";
 import DevLoginForm from "@/components/auth/DevLoginForm";
+import LocalAccountForm from "@/components/auth/LocalAccountForm";
 import SignOutButton from "@/components/auth/SignOutButton";
 import LogoMark from "@/components/brand/LogoMark";
 import styles from "./login.module.css";
@@ -26,8 +27,10 @@ const errors: Record<string, string> = {
 function first(value: string | string[] | undefined) { return Array.isArray(value) ? value[0] : value; }
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const [params, cookieStore, user] = await Promise.all([searchParams, cookies(), getCurrentUser()]);
+  const [params, cookieStore, requestHeaders, viewer] = await Promise.all([searchParams, cookies(), headers(), getViewer()]);
+  const user = viewer?.user;
   const config = getAuthConfiguration();
+  const wrongHost = !acceptsAuthHost(requestHeaders.get("host"), config);
   const error = first(params.error);
   const savedCallback = error ? (cookieStore.get("__Secure-next-auth.callback-url")?.value ?? cookieStore.get("next-auth.callback-url")?.value) : undefined;
   const candidate = first(params.callbackUrl) ?? first(params.next) ?? savedCallback;
@@ -41,18 +44,22 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     <section className={styles.card} aria-labelledby="login-heading">
       <p className={styles.brand}><LogoMark bold className={styles.brandMark} />Worship Together</p>
       <h1 id="login-heading" className={styles.heading}>{user ? "함께할 준비가 됐어요" : invited ? "초대받은 팀과 함께해요" : "함께 예배를 준비해요"}</h1>
-      <p className={styles.description}>{user ? `${user.name}님, 로그인되어 있습니다.` : invited ? "로그인하면 초대받은 팀의 참여 화면으로 이어집니다." : "익숙한 계정으로 로그인하고, 팀원들과 콘티와 악보를 함께 준비하세요."}</p>
+      <p className={styles.description}>{user ? `${user.name}님, 로그인되어 있습니다.` : invited ? "로그인하면 초대받은 팀의 참여 화면으로 이어집니다." : config.localAccounts ? "이 PC에서 만든 계정으로 로그인하세요. 연결한 휴대폰에서도 같은 팀과 콘티를 볼 수 있어요." : "익숙한 계정으로 로그인하고, 팀원들과 콘티와 악보를 함께 준비하세요."}</p>
       {!user && errorText ? <p role="alert" className={`${styles.notice} ${error !== "OAuthCancelled" ? styles.error : ""}`}>{errorText}</p> : null}
       {!user && first(params.signedOut) === "1" ? <p role="status" className={styles.notice}>로그아웃했습니다.</p> : null}
       {user ? <>
         <Link className={styles.primary} href={callbackUrl}>{invited ? "초대받은 팀 확인하기" : "계속하기"}</Link>
         <div className={styles.footer}><SignOutButton /></div>
       </> : <>
-        {!available && !config.devLogin && !errorText ? <p className={styles.notice}>계정 로그인 연결을 준비하고 있습니다. 지금은 로그인 없이 프로토타입을 둘러볼 수 있어요.</p> : null}
-        <LoginButtons providers={config.providers} callbackUrl={callbackUrl} />
+        {!available && !config.localAccounts && !config.devLogin && !errorText ? <p className={styles.notice}>로그인 연결을 준비하고 있습니다. 지금은 로그인 없이 둘러볼 수 있어요.</p> : null}
+        {wrongHost ? <div className={styles.notice}>
+          이 주소에서는 이 PC의 계정으로 로그인할 수 없습니다. 안드로이드에서는 USB 연결을 확인하고 USB용 앱을 사용하세요.
+          <a className={styles.link} href={`${config.origin}/login?callbackUrl=${encodeURIComponent(callbackUrl)}`}>로그인 주소에서 열기</a>
+        </div> : config.localAccounts && <LocalAccountForm callbackUrl={callbackUrl} />}
+        {(available || !config.localAccounts) && <LoginButtons providers={config.providers} callbackUrl={callbackUrl} />}
         {config.devLogin ? <DevLoginForm callbackUrl={callbackUrl} /> : null}
         <div className={styles.footer}>
-          <p>팀에서 사용하던 로그인 방법을 선택해 주세요. Google과 네이버는 각각 별도 계정으로 사용됩니다.</p>
+          {available && <p>팀에서 사용하던 로그인 방법을 선택해 주세요. Google과 네이버는 각각 별도 계정으로 사용됩니다.</p>}
           <Link className={styles.link} href="/dashboard">로그인 없이 둘러보기 →</Link>
         </div>
       </>}
